@@ -1,0 +1,21 @@
+name: Synapse native CPU
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage pinned compiler
+        run: scripts/bootstrap.sh
+      - name: Build and verify offline
+        env:
+          SYNAPSE_CPU_ISOLATION: docker
+        run: |
+          export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0
+          .tools/blood/blood --frozen test --release
+          scripts/build.sh
+          scripts/build.sh lib
+          tests/regress.sh cpu

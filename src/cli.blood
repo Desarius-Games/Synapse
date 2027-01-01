@@ -1,0 +1,160 @@
+namespace synapse
+
+struct Options {
+    command: str
+    profile: str = ""
+    suite: str = ""
+    device: str = "cpu"
+    source: str = ""
+    dataset: str = ""
+    adapter: str = ""
+    dir: str = ""
+    prompt: str = ""
+    seed: u64 = 42
+    count: u64 = 16
+    steps: u64 = 0
+    context: u64 = 2048
+    has_context: bool = false
+    batch: u64 = 1
+    rank: u64 = 16
+    trace: bool = false
+    repeated: bool = false
+    scalar: bool = false
+    serial_loss: bool = false
+    checkpointing: bool = false
+    bf16: bool = false
+    eager_order: bool = false
+    kv_cache: bool = false
+    interactive: bool = false
+    stdin: bool = false
+    stats: bool = false
+    text: bool = false
+    base_only: bool = false
+    sample: bool = false
+    temperature: f64 = 1.0
+    top_k: u64 = 0
+    top_p: f64 = 1.0
+}
+
+fn Options.session(opt: Options) -> bool {
+    opt.kv_cache || opt.interactive || opt.stdin || opt.stats || opt.text || opt.base_only || opt.sample
+}
+
+fn parse(args: Vec<str>) -> Option<Options> {
+    if args.len() == 0 { return .None }
+    let opt = Options { command: args[0].clone() }
+    let seen = Set.new<str>()
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if !seen.insert(flag.clone()) { return .None }
+        i += 1
+        if flag == "--trace" && (opt.command == "train" || opt.command == "resume") { opt.trace = true; continue }
+        if flag == "--overfit" && opt.command == "train" { opt.repeated = true; continue }
+        if flag == "--serial-loss" && opt.command == "train" { opt.serial_loss = true; continue }
+        if flag == "--checkpointing" && (opt.command == "train" || opt.command == "evaluate") { opt.checkpointing = true; continue }
+        if flag == "--bf16" && (opt.command == "train" || opt.command == "evaluate") { opt.bf16 = true; continue }
+        if flag == "--eager-order" && opt.command == "train" { opt.eager_order = true; continue }
+        if flag == "--scalar" && opt.command == "train" { opt.scalar = true; continue }
+        if flag == "--greedy" && opt.command == "generate" { continue }
+        if opt.command == "generate" {
+            if flag == "--kv-cache" { opt.kv_cache = true; continue }
+            if flag == "--interactive" { opt.interactive = true; continue }
+            if flag == "--stdin" { opt.stdin = true; continue }
+            if flag == "--stats" { opt.stats = true; continue }
+            if flag == "--text" { opt.text = true; continue }
+            if flag == "--base" { opt.base_only = true; continue }
+        }
+        if i >= args.len() { return .None }
+        let value = args[i]
+        i += 1
+        let n = std.num.parse_u64(value) ?? std.u64.MAX
+        if flag == "--profile" { opt.profile = value.clone() }
+        else if flag == "--device" { opt.device = value.clone() }
+        else if flag == "--suite" { opt.suite = value.clone() }
+        else if flag == "--data" && (opt.command == "train" || opt.command == "data" || opt.command == "evaluate") { opt.dataset = value.clone() }
+        else if flag == "--from" { opt.source = value.clone() }
+        else if flag == "--adapter" && opt.command == "generate" && value.len() > 0 { opt.adapter = value.clone() }
+        else if flag == "--prompt" && (opt.command == "generate" || opt.command == "tokenize" || opt.command == "chat-tokens") { opt.prompt = value.clone() }
+        else if flag == "--out" { opt.dir = value.clone() }
+        else if opt.command == "generate" && (flag == "--temperature" || flag == "--top-p") {
+            let x = std.num.parse_f64(value) ?? 0.0
+            if !std.f64.is_finite(x) || x <= 0.0 { return .None }
+            if flag == "--top-p" {
+                if x > 1.0 { return .None }
+                opt.top_p = x
+            } else { opt.temperature = x }
+            opt.sample = true
+        }
+        else if n == std.u64.MAX { return .None }
+        else if flag == "--seed" && (opt.command == "train" || opt.command == "generate") { opt.seed = n }
+        else if flag == "--top-k" && opt.command == "generate" && n > 0 { opt.top_k = n; opt.sample = true }
+        else if flag == "--steps" && opt.command == "train" { opt.steps = n }
+        else if flag == "--additional-steps" && opt.command == "resume" { opt.steps = n }
+        else if flag == "--max-new-tokens" && (opt.command == "generate" || opt.command == "evaluate") && n <= 256 { opt.count = n }
+        else if flag == "--context" && (opt.command == "plan" || opt.command == "train" || opt.command == "data" || opt.command == "evaluate") { opt.context = n; opt.has_context = true }
+        else if flag == "--microbatch" && opt.command == "plan" { opt.batch = n }
+        else if flag == "--rank" && opt.command == "plan" { opt.rank = n }
+        else { return .None }
+    }
+    if opt.stdin && (opt.interactive || seen.contains("--prompt")) { return .None }
+    if opt.text && (opt.stdin || opt.interactive) { return .None }
+    if opt.base_only && opt.adapter.len() > 0 { return .None }
+    if opt.command == "generate" && (opt.sample && seen.contains("--greedy") || !opt.sample && seen.contains("--seed")) { return .None }
+    if opt.session() && opt.count == 0 { return .None }
+    if std.os.windows() {
+        opt.source = opt.source.replace("\\","/")
+        opt.dir = opt.dir.replace("\\","/")
+        opt.adapter = opt.adapter.replace("\\","/")
+        opt.dataset = opt.dataset.replace("\\","/")
+    }
+    .Some(opt)
+}
+
+fn run(opt: Options) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    if opt.session() { return problem("Qwen inference requires the CUDA build") }
+    if opt.has_context && opt.command != "plan" { return problem("context requires Qwen on CUDA") }
+    if opt.dataset.len() > 0 { return problem("JSONL requires qwen05-lora-cuda") }
+    if opt.serial_loss || opt.bf16 || opt.eager_order || opt.checkpointing || opt.device != "cpu" || opt.profile == "local-cuda" {
+        return problem("use the separate synapse-cuda build for CUDA diagnostics")
+    }
+    if (opt.command == "doctor" && opt.profile == "local-cpu") || (opt.command == "selftest" && opt.suite == "analytic") {
+        if !selftest() { return problem("analytic test failed") }
+        output("PASS CPU FP32 analytic SGD, stable CE, mask, wrong denominator rejected")?
+        return 0
+    }
+    if opt.command == "plan" && opt.profile == "qwen32-5090" {
+        return memory_plan(opt.context,opt.batch,opt.rank)?
+    }
+    if opt.command == "train" && opt.dir.len() > 0 {
+        let qwen = opt.profile == "tiny-qwen-lora-cpu"
+        if !qwen && opt.profile != "tiny-gpt-cpu" { return problem("unsupported training profile") }
+        let g = build_model(qwen,opt.seed)
+        g.vectorized = !opt.scalar
+        return train(mut g,opt.repeated,opt.steps,opt.dir,opt.trace)?
+    }
+    if opt.command == "resume" || opt.command == "generate" || opt.command == "verify" {
+        if opt.source.len() == 0 || opt.profile.len() != 0 { return problem("expected --from, profile comes from checkpoint") }
+        let .Some(run) = load_checkpoint(opt.source)? else { return problem("checkpoint rejected") }
+        if run.graph.cuda && opt.command != "verify" { return problem("use synapse-cuda for this checkpoint") }
+        if opt.command == "resume" && opt.dir.len() > 0 {
+            return train(mut run.graph,run.repeated,opt.steps,opt.dir,opt.trace)?
+        }
+        if opt.command == "verify" && opt.suite == "checkpoint" {
+            output("PASS checkpoint step=${run.graph.step}")?
+            return 0
+        }
+        if opt.command == "generate" {
+            if opt.adapter.len() > 0 {
+                if !run.graph.qwen { return problem("expected a tiny Qwen base") }
+                let base = std.sys.Fs.read_regular_bounded_nofollow("${opt.adapter}/base.sha256",64)?.to_str() ?? ""
+                if base != digest(archive(run.graph,.Base)) { return problem("adapter base mismatch") }
+                let raw = std.sys.Fs.read_regular_bounded_nofollow("${opt.adapter}/adapter_model.safetensors",1_000_000)?
+                if !restore(mut run.graph,raw.view_of(),.Adapter) { return problem("adapter rejected") }
+            }
+            return generate(mut run.graph,opt.prompt,opt.count)?
+        }
+    }
+    problem("unsupported command, see README.md")
+}
+

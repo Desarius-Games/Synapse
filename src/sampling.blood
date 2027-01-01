@@ -1,0 +1,104 @@
+namespace synapse
+
+// Rank ties by token id so a top-k boundary cannot depend on the heap layout
+fn preferred(z: [f32],a: u64,b: u64) -> bool {
+    z[a] > z[b] || (z[a] == z[b] && a < b)
+}
+
+fn sift_ids(z: [f32],mut ids: [u64],start: u64,end: u64) {
+    let i = start
+    let value = ids[i]
+    while i*2+1 < end {
+        let j = i*2+1
+        if j+1 < end && preferred(z,ids[j+1],ids[j]) { j += 1 }
+        if !preferred(z,ids[j],value) { break }
+        ids[i] = ids[j]
+        i = j
+    }
+    ids[i] = value
+}
+
+// Extract only the requested top k in descending order, then truncate at the nucleus boundary
+fn sample_id(z: [f32],best: u64,opt: Options,draw: f64) -> u64 {
+    let k = if opt.top_k == 0 { z.len() } else { opt.top_k }
+    if k == 1 { return best }
+    let ids = Vec.with_capacity<u64>(z.len())
+    for i in 0..z.len() { ids.push(i) }
+    let i = z.len()/2
+    while i > 0 {
+        i -= 1
+        sift_ids(z,mut ids,i,z.len())
+    }
+    let weights = Vec.with_capacity<f64>(k)
+    let total: f64 = 0.0
+    for j in 0..k {
+        let top = ids[0]
+        let end = z.len()-1-j
+        ids[0] = ids[end]
+        ids[end] = top
+        if end > 0 { sift_ids(z,mut ids,0,end) }
+        let weight = std.f64.exp((z[top].to_f64()-z[best].to_f64())/opt.temperature)
+        if weight == 0.0 { break }
+        total += weight
+        weights.push(weight)
+    }
+    let mass: f64 = 0.0
+    let keep: u64 = 0
+    for weight in weights {
+        mass += weight
+        keep += 1
+        if mass >= opt.top_p*total { break }
+    }
+    let target = draw*mass
+    let cumulative: f64 = 0.0
+    for j in 0..keep {
+        cumulative += weights[j]
+        if target < cumulative { return ids[z.len()-1-j] }
+    }
+    ids[z.len()-keep]
+}
+
+fn select_token(z: [f32],opt: Options,mut rng: u64) -> Option<u64> {
+    if z.len() == 0 || opt.top_k > z.len() { return .None }
+    let best: u64 = 0
+    for j in 0..z.len() {
+        if !std.f32.is_finite(z[j]) { return .None }
+        if z[j] > z[best] { best = j }
+    }
+    if !opt.sample { return .Some(best) }
+    rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    .Some(sample_id(z,best,opt,(rng >> 11).to_f64()/9007199254740992.0))
+}
+
+test "sampling boundaries, tie order, temperature and deterministic replay" {
+    let z: Vec<f32> = [0.0,1.0,1.0,1.0,-1000.0]
+    let opt = Options { command: "generate",sample: true,top_k: 2 }
+    assert sample_id(z,1,opt,0.499) == 1
+    assert sample_id(z,1,opt,0.5) == 2
+    opt.top_p = 0.5
+    assert sample_id(z,1,opt,0.99) == 1
+    opt.top_p = 1.0
+    opt.top_k = 0
+    assert sample_id(z,1,opt,0.95) == 0
+    opt.temperature = 0.1
+    assert sample_id(z,1,opt,0.95) == 3
+    let first: u64 = 32
+    let second: u64 = 32
+    for _i in 0..32 { assert select_token(z,opt,mut first) == select_token(z,opt,mut second) }
+    opt.sample = false
+    assert select_token(z,opt,mut first) == .Some(1) && first == second
+    z[4] = std.f32.NAN
+    assert select_token(z,opt,mut first) == .None
+}
+
+test "session flags belong to generation and contradictory settings fail" {
+    assert parse(["generate","--stdin","--kv-cache","--stats"]) is .Some(_)
+    assert parse(["generate","--temperature","0.8","--top-k","40","--top-p","0.9","--seed","4"]) is .Some(_)
+    assert parse(["train","--kv-cache"]) is .None
+    assert parse(["generate","--interactive","--stdin"]) is .None
+    assert parse(["generate","--prompt","","--stdin"]) is .None
+    assert parse(["generate","--top-k","2","--greedy"]) is .None
+    assert parse(["generate","--seed","2"]) is .None
+    assert parse(["generate","--top-p","1.1"]) is .None
+    assert parse(["generate","--temperature","0"]) is .None
+}

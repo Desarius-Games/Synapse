@@ -1,0 +1,227 @@
+namespace synapse
+
+// Safetensors writer with a canonical, exact schema for local resume
+struct Archive {
+    header: str = "{"
+    data: std.bytes.Bytes
+}
+
+fn Archive.tensor(mut writer: Archive, key: str, values: [f32], rows: u64, cols: u64) {
+    assert values.len() == rows*cols
+    let offset = writer.data.len()
+    let end = offset + values.len()*4
+    let shape = if rows == 1 { "[$cols]" } else { "[$rows,$cols]" }
+    if offset != 0 { writer.header.push(",") }
+    writer.header.push("\"$key\":{\"dtype\":\"F32\",\"shape\":$shape,\"data_offsets\":[$offset,$end]}")
+    for value in values { writer.data.push_u32_le(value.to_bits()) }
+}
+
+fn Archive.pack(mut writer: Archive) -> Vec<u8> {
+    writer.header.push("}")
+    while writer.header.len()%8 != 0 { writer.header.push(" ") }
+    let result = std.bytes.Bytes.with_capacity(8+writer.header.len()+writer.data.len())
+    result.push_u64_le(writer.header.len())
+    result.push_str(writer.header)
+    result.push_bytes(writer.data.view_of())
+    result.into_vec()
+}
+
+@derive(Copy, Eq)
+enum Content { Weights, Resume, Derivatives, Adapter, Base }
+
+fn archive(g: Graph, kind: Content) -> Vec<u8> {
+    let writer = Archive { data: std.bytes.Bytes.new() }
+    for i in 0..g.nodes.len() {
+        let p = g.nodes[i]
+        if p.op != .Weight || (g.pretrained && !p.train) { continue }
+        if kind == .Base && p.train { continue }
+        if kind == .Adapter {
+            if p.train { writer.tensor("base_model.model.${p.name}",p.x,p.rows,p.cols) }
+        } else if kind == .Derivatives {
+            if p.train { writer.tensor(p.name,g.gradients[i],p.rows,p.cols) }
+        } else {
+            writer.tensor(p.name,p.x,p.rows,p.cols)
+            if kind == .Resume && p.train {
+                writer.tensor("m.${p.name}",g.states[i].m,p.rows,p.cols)
+                writer.tensor("v.${p.name}",g.states[i].v,p.rows,p.cols)
+            }
+        }
+    }
+    if kind == .Derivatives {
+        let last = g.nodes.len()-1
+        writer.tensor("logits",g.nodes[last].x,g.tokens,g.vocab)
+    }
+    writer.pack()
+}
+
+fn restore_tensor(raw: [u8], mut offset: u64, mut x: Vec<f32>) -> bool {
+    for v in mut x {
+        v = std.f32.from_bits(std.bytes.load_u32_le(raw,offset))
+        if !std.f32.is_finite(v) { return false }
+        offset += 4
+    }
+    true
+}
+
+fn restore(mut g: Graph, raw: [u8], kind: Content) -> bool {
+    let expected = archive(g,kind)
+    if raw.len() != expected.len() { return false }
+    let offset = 8+std.bytes.load_u64_le(expected,0)
+    for i in 0..offset { if raw[i] != expected[i] { return false } }
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].op != .Weight { continue }
+        if (kind == .Adapter || g.pretrained) && !g.nodes[i].train { continue }
+        if !restore_tensor(raw,mut offset,mut g.nodes[i].x) { return false }
+        if kind == .Resume && g.nodes[i].train {
+            if !restore_tensor(raw,mut offset,mut g.states[i].m) { return false }
+            if !restore_tensor(raw,mut offset,mut g.states[i].v) { return false }
+        }
+    }
+    offset == raw.len()
+}
+
+@derive(std.Json)
+struct Manifest {
+    version: u64
+    seed: u64
+    step: u64
+    qwen: bool
+    overfit: bool
+    vectorized: bool
+    cuda: bool
+    serial_loss: bool
+    pretrained: bool
+    data_hash: str
+    state_hash: str
+    base_hash: str
+}
+
+// V1 always has the original base and fixed context. V2 binds both to the manifest checksum.
+@derive(std.Json)
+struct ExtendedManifest {
+    version: u64
+    context: u64
+    nf4: bool
+    model: Manifest
+}
+
+// A V3 run binds the precision, layer replay policy and model before allocating any GPU memory
+@derive(std.Json)
+struct RunManifest {
+    version: u64
+    context: u64
+    nf4: bool
+    big: bool
+    bf16: bool
+    checkpointing: bool
+    model: Manifest
+}
+
+// A V4 checkpoint specifies the numerical order in the manifest covered by the checksum
+@derive(std.Json)
+struct OrderedManifest {
+    version: u64
+    order: str
+    run: RunManifest
+}
+
+struct Loaded { graph: Graph, repeated: bool, data_hash: str }
+
+fn commit(g: Graph, repeated: bool, dir: str, batches: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let state = archive(g,.Resume)
+    let base_hash = base_digest(g)
+    let m = Manifest { version: 1, seed: g.seed, step: g.step, qwen: g.qwen, overfit: repeated,
+        vectorized: g.vectorized, cuda: g.cuda, serial_loss: g.serial_loss, pretrained: g.pretrained, data_hash: digest(batches), state_hash: digest(state), base_hash }
+    let path = "$dir/state.safetensors"
+    std.sys.Fs.write_atomic(path,state)?
+    if digest(std.sys.Fs.read_regular_bounded_nofollow(path,if g.big { 520_000_000 } else { 64_000_000 })?.view_of()) != m.state_hash { return false }
+    let manifest = std.json.encode(m)
+    if g.checkpointing || g.bf16 || g.big {
+        let run = RunManifest { version: 3, context: g.tokens, nf4: g.nf4,
+            big: g.big, bf16: g.bf16, checkpointing: g.checkpointing, model: m }
+        manifest = if g.eager_order {
+            std.json.encode(OrderedManifest { version: 4, order: "qwen7-eager-128-v1", run })
+        } else { std.json.encode(run) }
+    } else if g.pretrained && (g.nf4 || g.tokens != 64) {
+        manifest = std.json.encode(ExtendedManifest { version: 2, context: g.tokens, nf4: g.nf4, model: m })
+    }
+    std.sys.Fs.write_atomic("$dir/latest","$manifest\n${digest(manifest)}\n")?
+    true
+}
+
+fn load_checkpoint(path: str) -> Option<Loaded> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_regular_bounded_nofollow(path,4096)?.to_str() ?? ""
+    let lines = text.lines()
+    if lines.len() != 2 || digest(lines[0]) != lines[1] { return .None }
+    let context: u64 = 64
+    let nf4 = false
+    let big = false
+    let bf16 = false
+    let checkpointing = false
+    let eager_order = lines[0].starts_with(r#"{"version":4,"#)
+    let m = if eager_order || lines[0].starts_with(r#"{"version":3,"#) {
+        let run = if eager_order {
+            let record = std.json.decode<OrderedManifest>(lines[0]) catch { _ => return .None }
+            if record.version != 4 || record.order != "qwen7-eager-128-v1" || std.json.encode(record) != lines[0] ||
+                !record.run.big || !record.run.bf16 || record.run.context != 128 || record.run.model.serial_loss { return .None }
+            record.run
+        } else {
+            let original = std.json.decode<RunManifest>(lines[0]) catch { _ => return .None }
+            if std.json.encode(original) != lines[0] { return .None }
+            original
+        }
+        if run.version != 3 || !run.model.pretrained || !allowed_context(run.context) ||
+            ((run.big || run.bf16) && !run.nf4) || ((run.big || run.context > 512) && !run.checkpointing) ||
+            (!run.bf16 && !run.checkpointing) { return .None }
+        context = run.context
+        nf4 = run.nf4
+        big = run.big
+        bf16 = run.bf16
+        checkpointing = run.checkpointing
+        run.model
+    } else { std.json.decode<Manifest>(lines[0]) catch { _ => {
+        let extended = std.json.decode<ExtendedManifest>(lines[0]) catch { _ => return .None }
+        if extended.version != 2 || extended.context > 512 || !allowed_context(extended.context) || !extended.model.pretrained ||
+           (!extended.nf4 && extended.context == 64) || std.json.encode(extended) != lines[0] { return .None }
+        context = extended.context
+        nf4 = extended.nf4
+        extended.model
+    } } }
+    if m.version != 1 || m.step > 1_000_000 { return .None }
+    if m.pretrained {
+        if !m.qwen || !m.cuda || m.overfit { return .None }
+    } else if m.data_hash != digest(std.json.encode(corpus(m.qwen,m.overfit))) { return .None }
+    let dir = std.path.parent(path) ?? "."
+    if dir.len() == 0 { dir = "." }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/batches.json",32_000_000)?
+    if digest(data.view_of()) != m.data_hash { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/state.safetensors",if big { 520_000_000 } else if m.pretrained { 64_000_000 } else { 8_000_000 })?
+    if digest(bytes.view_of()) != m.state_hash { return .None }
+    let g = decoder_variant(m.qwen,m.seed,m.pretrained,context,big)
+    g.checkpointing = checkpointing
+    g.bf16 = bf16
+    g.eager_order = eager_order
+    g.nf4 = nf4
+    if g.qwen && base_digest(g) != m.base_hash { return .None }
+    if !restore(mut g,bytes.view_of(),.Resume) { return .None }
+    if g.qwen && base_digest(g) != m.base_hash { return .None }
+    g.step = m.step
+    g.vectorized = m.vectorized
+    g.cuda = m.cuda
+    g.serial_loss = m.serial_loss
+    .Some(Loaded { graph: g, repeated: m.overfit, data_hash: m.data_hash })
+}
+
+const QWEN05_SHA: str = "f9523886352217ded3aeeef552b381af79d568c6d49a4b9e423288cea56b0a44"
+
+const QWEN05_NF4_SHA: str = "d4d7c42d7818e230554a9659abf47733aec6e23ccf4ff89816af231ed52043eb"
+
+const QWEN7_NF4_SHA: str = "e10579be36d9be8b70ee678b3b2e88122d63757dd273c6d207bb69e17b028241"
+
+fn base_digest(g: Graph) -> str {
+    if g.big { return QWEN7_NF4_SHA }
+    if g.nf4 { return QWEN05_NF4_SHA }
+    if g.pretrained { return QWEN05_SHA }
+    if g.qwen { return digest(archive(g,.Base)) }
+    "full"
+}

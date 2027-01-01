@@ -1,0 +1,4 @@
+{"prompt":"Complete this C# function. Return the next tick. Output only the code.","answer":"int Next(int tick) { return tick + 1; }","group":"game-0","source":"Synapse local example","rights":"original","split":"train"}
+{"prompt":"Write one HLSL line that guards a dispatch with id.x and count.","answer":"if (id.x >= count) { return; }","group":"game-1","source":"Synapse local example","rights":"original","split":"train"}
+{"prompt":"Write a C++ function that tests whether hp is positive.","answer":"bool alive(int hp) { return hp > 0; }","group":"game-2","source":"Synapse local example","rights":"original","split":"train"}
+{"prompt":"Write a C# method that resets an integer counter passed by reference.","answer":"void Reset(ref int count) { count = 0; }","group":"game-3","source":"Synapse local example","rights":"original","split":"train"}

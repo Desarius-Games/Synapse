@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "tokenizer": {"type":"UTF-8 bytes","bos":256,"eos":257,"pad":258,"reserved":259,"vocab":260},
+  "shared": {"dtype":"F32","storage":"contiguous row-major [out,in]","seed":42,"lcg":"u64 wrap mul 6364136223846793005 add 1442695040888963407, upper 24 bits uniform","layers":2,"width":64,"heads":4,"dropout":0,"batch":1,"ignore_index":-100,"schedule":"constant","optimizer":"AdamW","betas":[0.9,0.999],"epsilon_outside_sqrt":0.0001,"positions_start":0,"causal":true},
+  "tiny-gpt-cpu": {"context":64,"kv_heads":4,"positions":"learned","tied":true,"norm":"pre LayerNorm","epsilon":0.00001,"mlp":256,"activation":"GELU tanh","linear_bias":true,"lr":0.003,"decay_matrices":0.01,"decay_vectors":0.0,"loss":"all shifted labels"},
+  "tiny-qwen-lora-cpu": {"context":128,"kv_heads":2,"positions":"split half RoPE","theta":1000000,"tied":false,"norm":"pre RMSNorm","epsilon":0.000001,"mlp":192,"activation":"SwiGLU","linear_bias":"qkv only","rank":8,"alpha":16,"targets":["q_proj","k_proj","v_proj","o_proj","up_proj","gate_proj","down_proj"],"lr":0.005,"decay":0.0,"loss":"answer and EOS"},
+  "memorization": {"max_steps":20,"criterion":"final loss less than initial on same example"},
+  "strict_parity": {"steps":[1,4,10],"atol":0.00001,"rtol":0.0001,"gradient_rel_l2":0.002,"delta_rel_l2":0.002,"zero_scale":1e-7,"greedy_tokens":4}
+}

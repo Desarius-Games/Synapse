@@ -1,0 +1,103 @@
+namespace synapse
+
+fn output(msg: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$msg\n")?
+}
+
+fn problem(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("synapse: $msg")
+    1
+}
+
+fn new_run(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(dir) ?? "."
+    if parent.len() > 0 { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.create_dir(dir)?
+}
+
+fn lora_config(g: Graph) -> str {
+    let config = r#"{"peft_type":"LORA","task_type":"CAUSAL_LM","base_model_name_or_path":"synapse-tiny-qwen2","r":8,"lora_alpha":16,"lora_dropout":0.0,"target_modules":["q_proj","k_proj","v_proj","o_proj","up_proj","gate_proj","down_proj"],"bias":"none","inference_mode":true}"#
+    if g.big {
+        config = config.replace("synapse-tiny-qwen2","Qwen/Qwen2.5-Coder-7B-Instruct")
+        config = config.replace("{",r#"{"revision":"c03e6d358207e414f1eca0bb1891e29f1db0e242","#)
+        config = config.replace(r#""r":8,"lora_alpha":16"#,r#""r":16,"lora_alpha":32"#)
+    } else if g.pretrained {
+        config = config.replace("synapse-tiny-qwen2","Qwen/Qwen2.5-Coder-0.5B-Instruct")
+        config = config.replace("{",r#"{"revision":"ea3f2471cf1b1f0db85067f1ef93848e38e88c25","#)
+    }
+    config
+}
+
+fn nf4_info(g: Graph) -> str {
+    let info = r#"{"format":"synapse.nf4.v1","source":"BF16","input":"F32","nf4_block":64,"nested_block":256,"bitsandbytes":"0.48.2","compute":"F32","quantize_lm_head":false}"#
+    if g.bf16 { info = info.replace(r#""compute":"F32""#,r#""compute":"BF16","accumulate":"F32","scope":"nf4_matmul""#) }
+    if g.eager_order { info = info.replace("{",r#"{"order":"qwen7-eager-128-v1","#) }
+    info
+}
+
+fn export_lora(g: Graph, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let adapter = "$dir/adapter"
+    std.sys.Fs.create_dir(adapter)?
+    std.sys.Fs.write_atomic("$adapter/adapter_config.json",lora_config(g))?
+    std.sys.Fs.write_atomic("$adapter/adapter_model.safetensors",archive(g,.Adapter))?
+    std.sys.Fs.write_atomic("$adapter/base.sha256",base_digest(g))?
+    if g.nf4 { std.sys.Fs.write_atomic("$adapter/synapse_base.json",nf4_info(g))? }
+}
+
+fn train(mut g: Graph, repeated: bool, steps: u64, dir: str, trace: bool) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let batches = corpus(g.qwen,repeated)
+    let data = std.json.encode(batches)
+    let first = g.step
+    if steps == 0 || steps > 10000 || first+steps > 1_000_000 { return problem("invalid steps") }
+    new_run(dir)?
+    let base = if g.qwen { digest(archive(g,.Base)) } else { "" }
+    std.sys.Fs.write_atomic("$dir/batches.json",data)?
+    std.sys.Fs.write_atomic("$dir/initial.safetensors",archive(g,.Weights))?
+    let log = ""
+    let initial: f32 = 0.0
+    let valid: u64 = 0
+    for i in 0..steps {
+        let index = g.step%batches.len()
+        let batch = batches[index]
+        let start = std.perf.now_ns()
+        let ce = g.loss(batch.ids,batch.labels)
+        if ce.valid == 0 || !std.f32.is_finite(ce.value) { return problem("invalid batch or loss") }
+        if i == 0 { initial = ce.value }
+        g.backward(batch.ids,ce.grad)
+        if !g.update() { return problem("invalid gradients") }
+        let elapsed = std.perf.now_ns()-start
+        valid += ce.valid
+        log.push("{\"step\":${g.step},\"batch\":$index,\"loss\":${ce.value},\"targets\":${ce.valid},\"ns\":$elapsed}\n")
+        if trace && (i == 0 || i+1 == steps) {
+            std.sys.Fs.write_atomic("$dir/backward-${g.step}.safetensors",archive(g,.Derivatives))?
+            std.sys.Fs.write_atomic("$dir/update-${g.step}.safetensors",archive(g,.Resume))?
+        }
+    }
+    let same = batches[first%batches.len()]
+    let final_loss = g.loss(same.ids,same.labels).value
+    if !std.f32.is_finite(final_loss) { return problem("invalid final loss") }
+    if g.qwen {
+        if digest(archive(g,.Base)) != base { return problem("frozen weights changed") }
+        export_lora(g,dir)?
+    }
+    std.sys.Fs.write_atomic("$dir/samples.jsonl",log)?
+    if !commit(g,repeated,dir,data)? { return problem("checkpoint write failed") }
+    output("{\"start_step\":$first,\"step\":${g.step},\"initial\":$initial,\"final_same_batch\":$final_loss,\"targets\":$valid,\"qwen\":${g.qwen},\"overfit\":$repeated}")?
+    0
+}
+
+fn generate(mut g: Graph, prompt: str, count: u64) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ids = encode(prompt)
+    let generated: Vec<u64> = []
+    let bytes = std.bytes.Bytes.new()
+    for _i in 0..count {
+        let t = g.predict(ids)
+        generated.push(t)
+        if t >= 256 { break }
+        bytes.push_byte(t.to_u8())
+        ids.push(t)
+    }
+    let result = std.json.encode(bytes.into_str_lossy())
+    output("{\"tokens\":${std.json.encode(generated)},\"text\":$result}")?
+    0
+}

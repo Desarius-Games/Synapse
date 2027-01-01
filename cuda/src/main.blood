@@ -1,0 +1,251 @@
+namespace synapse
+
+extern service Gpu {
+    fn packet(ctx: u64,at: u64,data: [u8],verify: u64) -> i32 = "syn_gpu_packet"
+    fn bytes(ctx: u64,at: u64,mut data: [u8]) -> i32 = "syn_gpu_bytes"
+    fn round_bf(ctx: u64,src: u64,dst: u64,n: u64) -> i32 = "syn_gpu_round_bf"
+    fn expand_bf(ctx: u64,packet: u64,dict: u64,dst: u64,count: u64) -> i32 = "syn_gpu_expand_bf"
+    fn expand(ctx: u64,packet: u64,dict: u64,dst: u64,count: u64) -> i32 = "syn_gpu_expand"
+    fn spans(pattern: [u8],text: [u8],mut out: [u8],mut ends: [u64]) -> i32 = "syn_gpu_spans"
+    fn open(n: u64,mut ctx: u64) -> i32 = "syn_gpu_open"
+    fn eager_order(ctx: u64) = "syn_gpu_eager_order"
+    fn close(ctx: u64) = "syn_gpu_close"
+    fn put(ctx: u64,at: u64,v: [f32]) -> i32 = "syn_gpu_put"
+    fn get(ctx: u64,at: u64,mut v: [f32]) -> i32 = "syn_gpu_get"
+    fn clear(ctx: u64,at: u64,count: u64) -> i32 = "syn_gpu_clear"
+    fn sync() -> i32 = "syn_gpu_sync"
+    fn gemm(ctx: u64,a: u64,b: u64,c: u64,m: u64,n: u64,k: u64,flags: u64) -> i32 = "syn_gpu_gemm"
+    fn launch(ctx: u64,arg: Args) -> i32 = "syn_gpu_launch"
+    fn cached_attention(ctx: u64,arg: CacheArgs) -> i32 = "syn_gpu_cached_attention"
+    fn probe(mut v: [f32]) -> i32 = "syn_gpu_probe"
+    fn mm(x: [f32], w: [f32], mut y: [f32], m: u64, n: u64, k: u64) -> i32 = "syn_gpu_mm"
+}
+
+fn check_bf_gemm() -> bool needs { Gpu } {
+    let p: u64 = 0
+    let code = Gpu.open(1536,mut p)
+    defer Gpu.close(p)
+    let x = Vec.filled<f32>(256,1.003)
+    let w = Vec.filled<f32>(256,2.006)
+    let out = zeros(256)
+    if code != 0 || Gpu.put(p,64,x) != 0 || Gpu.put(p,320,w) != 0 ||
+        Gpu.round_bf(p,64,576,256) != 0 || Gpu.round_bf(p,320,704,256) != 0 ||
+        Gpu.gemm(p,576,704,832,16,16,16,10) != 0 || Gpu.get(p,832,mut out) != 0 { return false }
+    for value in out { if value != 32.0 { return false } }
+    if Gpu.gemm(p,576,704,832,16,16,16,12) != 0 || Gpu.get(p,832,mut out) != 0 { return false }
+    for value in out { if value != 64.0 { return false } }
+    true
+}
+
+fn gpu_check() -> u8 needs { Gpu, std.sys.Stdio } {
+    let v = Vec.filled<f32>(1003, 0.0)
+    for i in 0..v.len() { v[i] = (i % 127).to_f32() }
+    if Gpu.probe(mut v) != 0 { return 1 }
+    for i in 0..v.len() {
+        if v[i] != (i % 127).to_f32() * 2.0 + 1.0 { return 1 }
+    }
+    let x = Vec.filled<f32>(37*257, 0.0)
+    let w = Vec.filled<f32>(513*257, 0.0)
+    for i in 0..x.len() { x[i] = (i % 31).to_f32() - 15.0 }
+    for i in 0..w.len() { w[i] = (i % 23).to_f32() - 11.0 }
+    let y = Vec.filled<f32>(37*513, 0.0)
+    if Gpu.mm(x, w, mut y, 37, 513, 257) != 0 { return 1 }
+    for i in 0..y.len() {
+        let expected: f32 = 0.0
+        for j in 0..257 { expected += x[(i/513)*257+j] * w[(i%513)*257+j] }
+        if y[i] != expected { return 1 }
+    }
+    if !check_bf_gemm() { return problem("BF16 GEMM failed") }
+    std.sys.Stdio.eprintln("PASS BF16 round-to-nearest GEMM forward and accumulated dX in FP32")
+    std.sys.Stdio.eprintln("PASS CUDA vector=1003 BF16 roundtrip cuBLASLt FP32 37x257 @ 513x257^T")
+    0
+}
+
+fn gpu_generate(a: Arena, g: Graph, prompt: str, count: u64) -> u8 needs { Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let ids = encode(prompt)
+    let generated: Vec<u64> = []
+    let bytes = std.bytes.Bytes.new()
+    let logits = zeros(260)
+    for _i in 0..count {
+        let padded = Vec.filled<u64>(g.tokens,258)
+        let size = std.num.min(ids.len(),g.tokens)
+        for j in 0..size { padded[j] = ids[ids.len()-size+j] }
+        let offset = a.slots[g.nodes.len()-1].x + (size-1)*260
+        if !gpu_forward(a,g,padded) || Gpu.get(a.ctx,offset,mut logits) != 0 { return problem("GPU decode") }
+        let best: u64 = 0
+        for j in 1..260 { if logits[j] > logits[best] { best = j } }
+        generated.push(best)
+        if best >= 256 { break }
+        bytes.push_byte(best.to_u8())
+        ids.push(best)
+    }
+    let result = std.json.encode(bytes.into_str_lossy())
+    output("{\"tokens\":${std.json.encode(generated)},\"text\":$result}")?
+    0
+}
+
+fn on_device(mut g: Graph,opt: Options,repeated: bool,expected: str) -> u8 needs { Gpu, std.sys.Host } fails { std.sys.IoError } {
+    let loading = std.perf.now_ns()
+    if opt.session() && (!g.pretrained || opt.command != "generate") {
+        return problem("session options require a pretrained Qwen checkpoint")
+    }
+    if opt.adapter.len() > 0 && (!g.pretrained || !read_adapter(mut g,opt.adapter)?) {
+        return problem("incompatible Synapse adapter")
+    }
+    if opt.kv_cache { g.checkpointing = true }
+    if opt.trace && g.checkpointing && g.tokens > 128 { return problem("tiled trace requires context <= 128") }
+    let a = plan_arena(g,opt.kv_cache)
+    let size = a.capacity
+    let status = Gpu.open(size,mut a.ctx)
+    defer Gpu.close(a.ctx)
+    if status != 0 { return problem("arena allocation rejected (code $status, requested ${size*4} bytes)") }
+    if g.eager_order {
+        if !g.big || !g.checkpointing || !g.nf4 || !g.bf16 || g.tokens != 128 || g.serial_loss { return problem("incompatible eager order") }
+        Gpu.eager_order(a.ctx)
+    }
+    if !upload(a,g) { return problem("upload failed") }
+    let batches = if g.pretrained { resolve_batches(opt,g.tokens,g.big)? } else { corpus(g.qwen,repeated) }
+    if batches.len() == 0 { return problem("invalid token fixtures") }
+    let data = std.json.encode(batches)
+    if expected.len() > 0 && digest(data) != expected { return problem("batch digest mismatch") }
+    let raw = if g.pretrained && !g.big { read_base(g.nf4)? } else { std.bytes.Bytes.new() }
+    if g.pretrained {
+        if g.big {
+            if !transfer_big(a,g,false)? { return problem("Qwen 7B import failed") }
+        } else if !(transfer_base(a,g,raw.view_of(),false) ?? false) { return problem("Qwen base import failed") }
+        if opt.command == "inspect-nf4" { return inspect_base(a,g)? }
+        if opt.command == "evaluate" { return evaluate_split(a,g,opt,expected)? }
+        if opt.command == "generate" {
+            let .Some(tok) = load_tokenizer(g.big)? else { return problem("unsupported tokenizer") }
+            return generate_requests(a,g,batches[0],tok,opt,loading)?
+        }
+    }
+    if opt.command == "generate" { return gpu_generate(a,g,opt.prompt,opt.count)? }
+    let steps = opt.steps
+    let first = g.step
+    if steps == 0 || steps > 10000 || first+steps > 1_000_000 || opt.dir.len() == 0 { return problem("invalid steps or output path") }
+    let dir = opt.dir
+    new_run(dir)?
+    let base = base_digest(g)
+    std.sys.Fs.write_atomic("$dir/batches.json",data)?
+    std.sys.Fs.write_atomic("$dir/initial.safetensors",archive(g,.Weights))?
+    let log = ""
+    let initial: f32 = 0.0
+    let valid: u64 = 0
+    for i in 0..steps {
+        let index = g.step%batches.len()
+        let start = std.perf.now_ns()
+        let .Some(ce) = gpu_loss(a,g,batches[index]) else { return problem("GPU forward or loss failed") }
+        if i == 0 { initial = ce.value }
+        if !gpu_update(a,mut g) { return problem("GPU backward or update failed") }
+        let elapsed = std.perf.now_ns()-start
+        valid += ce.valid
+        log.push("{\"step\":${g.step},\"batch\":$index,\"loss\":${ce.value},\"targets\":${ce.valid},\"ns\":$elapsed}\n")
+        // The opt-in numerical comparison records every update, including optimizer moments
+        if opt.trace && (g.eager_order || i == 0 || i+1 == steps) {
+            if !download(a,mut g,true) { return problem("trace download") }
+            std.sys.Fs.write_atomic("$dir/backward-${g.step}.safetensors",archive(g,.Derivatives))?
+            std.sys.Fs.write_atomic("$dir/update-${g.step}.safetensors",archive(g,.Resume))?
+        }
+    }
+    let .Some(last) = gpu_loss(a,g,batches[first%batches.len()]) else { return problem("final loss") }
+    if !download(a,mut g,false) || Gpu.sync() != 0 { return problem("GPU download") }
+    if g.qwen {
+        if g.big {
+            if !transfer_big(a,g,true)? { return problem("GPU 7B base changed") }
+        } else if g.pretrained && !(transfer_base(a,g,raw.view_of(),true) ?? false) { return problem("GPU base changed") }
+        if base_digest(g) != base { return problem("frozen weights changed") }
+        export_lora(g,dir)?
+    }
+    std.sys.Fs.write_atomic("$dir/samples.jsonl",log)?
+    if !commit(g,repeated,dir,data)? { return problem("checkpoint write failed") }
+    output("{\"device\":\"cuda\",\"nf4\":${g.nf4},\"context\":${g.tokens},\"big\":${g.big},\"bf16\":${g.bf16},\"eager_order\":${g.eager_order},\"checkpointing\":${g.checkpointing},\"rank\":${g.rank},\"packed_bytes\":${a.compressed_bytes},\"arena_bytes\":${size*4},\"start_step\":$first,\"step\":${g.step},\"initial\":$initial,\"final_same_batch\":${last.value},\"targets\":$valid,\"qwen\":${g.qwen},\"overfit\":$repeated}")?
+    0
+}
+
+fn gpu_run(opt: Options) -> u8 needs { Gpu, std.sys.Host } fails { std.sys.IoError } {
+    if opt.command == "doctor" && opt.profile == "local-cuda" && opt.device == "cuda" {
+        if gpu_check() != 0 { return 1 }
+        return gpu_analytic()
+    }
+    if opt.command == "selftest" && opt.suite == "analytic" && opt.device == "cuda" { return gpu_analytic() }
+    if opt.device != "cuda" || opt.scalar { return problem("expected --device cuda") }
+    let context = if opt.has_context { opt.context } else { 64u64 }
+    if !allowed_context(context) { return problem("supported Qwen contexts are powers of two from 64 to 4096") }
+    let big = opt.profile == "qwen7-qlora-cuda"
+    let nf4 = big || opt.profile == "qwen05-qlora-cuda"
+    let real = nf4 || opt.profile == "qwen05-lora-cuda"
+    if opt.eager_order && (!big || !opt.bf16 || context != 128 || opt.serial_loss) {
+        return problem("--eager-order requires qwen7-qlora-cuda --bf16 --context 128 and parallel loss")
+    }
+    if (opt.bf16 && !nf4) || (opt.checkpointing && !real) { return problem("BF16 requires QLoRA and checkpointing requires Qwen") }
+    let replay = real && (opt.checkpointing || big || context > 512)
+    if opt.command == "evaluate" && opt.source.len() == 0 {
+        if !real || opt.dataset.len() == 0 {
+            return problem("need Qwen profile and --data for untrained baseline")
+        }
+        let g = decoder_variant(true,42,true,context,big)
+        g.nf4 = nf4
+        g.checkpointing = replay
+        g.bf16 = opt.bf16
+        return on_device(mut g,opt,false,"")?
+    }
+    if opt.command == "evaluate" && opt.has_context { return problem("context comes from checkpoint") }
+    if opt.command == "inspect-nf4" {
+        if opt.profile.len() > 0 && !nf4 { return problem("expected a QLoRA profile") }
+        let g = decoder_variant(true,42,true,64,big)
+        g.checkpointing = big
+        g.nf4 = true
+        return on_device(mut g,opt,false,"")?
+    }
+    if opt.command == "data" && opt.profile == "game-fixtures" && opt.dataset.len() > 0 {
+        let training = resolve_batches(opt,context,false)?
+        if training.len() == 0 { return problem("dataset rejected") }
+        let encoded = std.json.encode(training)
+        if opt.dir.len() > 0 {
+            new_run(opt.dir)?
+            std.sys.Fs.write_atomic("${opt.dir}/batches.json",encoded)?
+        }
+        output("{\"rows\":${training.len()},\"sha256\":\"${digest(encoded)}\"}")?
+        return 0
+    }
+    if opt.command == "tokenize" || opt.command == "chat-tokens" {
+        let .Some(tok) = load_tokenizer(false)? else { return problem("unsupported tokenizer") }
+        let ids = if opt.command == "tokenize" { tok.encode_bpe(opt.prompt) } else { prompt_tokens(tok,opt.prompt) }
+        let .Some(tokens) = ids else { return problem("invalid text or template") }
+        let decoded = tok.decode_bpe(tokens)
+        output("{\"tokens\":${std.json.encode(tokens)},\"text\":${std.json.encode(decoded)}}")?
+        return 0
+    }
+    if opt.command == "train" {
+        if !real && opt.has_context { return problem("context requires Qwen") }
+        if !real && opt.dataset.len() != 0 { return problem("JSONL requires qwen05-lora-cuda") }
+        if real && opt.repeated { return problem("unsupported overfit fixture") }
+        let qwen = real || opt.profile == "tiny-qwen-lora-cuda"
+        if !qwen && opt.profile != "tiny-gpt-cuda" { return problem("unsupported CUDA profile") }
+        let g = decoder_variant(qwen,opt.seed,real,context,big)
+        g.bf16 = opt.bf16
+        g.eager_order = opt.eager_order
+        g.checkpointing = replay
+        g.nf4 = nf4
+        g.cuda = true
+        g.serial_loss = opt.serial_loss
+        return on_device(mut g,opt,opt.repeated,"")?
+    }
+    if (opt.command == "resume" || opt.command == "generate" || opt.command == "evaluate") && opt.profile.len() == 0 {
+        let .Some(run) = load_checkpoint(opt.source)? else { return problem("checkpoint rejected") }
+        if !run.graph.cuda { return problem("expected a CUDA checkpoint") }
+        if opt.command == "evaluate" && (!run.graph.pretrained || opt.dataset.len() == 0) { return problem("expected Qwen and --data") }
+        return on_device(mut run.graph,opt,run.repeated,run.data_hash)?
+    }
+    problem("unknown CUDA command")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Gpu } {
+        let args = std.os.args()
+        let .Some(opt) = parse(args) else { return 2 }
+        if !args.contains("--device") { opt.device = "cuda" }
+        gpu_run(opt) catch { e => problem("${e.kind} ${e.path}") }
+    }
+}

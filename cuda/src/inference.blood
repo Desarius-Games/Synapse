@@ -1,0 +1,201 @@
+namespace synapse
+
+@repr(C)
+struct CacheArgs {
+    rows: u64
+    first: u64
+    capacity: u64
+    width: u64
+    kv: u64
+    head: u64
+    q: u64
+    k: u64
+    v: u64
+    dst: u64
+    cache: u64
+    scratch: u64
+}
+
+// Only accept the canonical adapter format emitted for this exact base and compute mode
+fn read_adapter(mut g: Graph,path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = std.sys.Fs.read_regular_bounded_nofollow("$path/base.sha256",64)?
+    if (base.to_str() ?? "") != base_digest(g) { return false }
+    let config = std.sys.Fs.read_regular_bounded_nofollow("$path/adapter_config.json",4096)?
+    if (config.to_str() ?? "") != lora_config(g) { return false }
+    if g.nf4 {
+        let info = std.sys.Fs.read_regular_bounded_nofollow("$path/synapse_base.json",4096)?
+        if (info.to_str() ?? "") != nf4_info(g) { return false }
+    }
+    let limit: u64 = if g.big { 162000000 } else { 18000000 }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$path/adapter_model.safetensors",limit)?
+    restore(mut g,raw.view_of(),.Adapter)
+}
+
+// Keep the verified adapter on the host and change only the device LoRA tensors
+fn toggle_lora(a: Arena,g: Graph,enabled: bool) -> bool needs { Gpu } {
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        if n.op != .Weight || !n.train { continue }
+        if enabled {
+            if Gpu.put(a.ctx,a.slots[i].x,n.x) != 0 { return false }
+        } else if Gpu.clear(a.ctx,a.slots[i].x,n.x.len()) != 0 { return false }
+    }
+    Gpu.sync() == 0
+}
+
+// Scratch rows start at zero for every chunk, only the KV slots use absolute positions
+fn cached_forward(a: Arena,g: Graph,ids: [u64],first: u64) -> bool needs { Gpu } {
+    if ids.len() == 0 || first+ids.len() > g.tokens || a.kv_bytes == 0 { return false }
+    let pos: u64 = 0
+    let rows: u64 = 0
+    while pos < ids.len() {
+        rows = std.num.min(PREFILL_ROWS,ids.len()-pos)
+        let input = zeros(rows)
+        for i in 0..rows {
+            if ids[pos+i] >= g.vocab { return false }
+            input[i] = ids[pos+i].to_f32()
+        }
+        if Gpu.put(a.ctx,a.ids,input) != 0 { return false }
+        for i in 0..(g.nodes.len()-1) {
+            if !dispatch_rows(a,g,i,false,rows,first+pos) { return false }
+        }
+        pos += rows
+    }
+    tile_head(a,g,rows-1,1,false)
+}
+
+// Invalid requests leave the session usable, device failures terminate it
+fn reject_prompt(opt: Options,msg: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if opt.stdin { output("{\"error\":${std.json.encode(msg)}}")?; return 0 }
+    if opt.interactive { std.sys.Stdio.eprintln("Synapse > $msg"); return 0 }
+    problem(msg)
+}
+
+fn terminal_text(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let safe = std.bytes.Bytes.new()
+    for c in text.chars() {
+        let cp: u32 = c
+        if cp == 9 || cp == 10 || (cp >= 32 && cp < 127) || cp >= 160 { let _ = safe.push_scalar(cp) }
+    }
+    std.sys.Stdio.write_out(safe.into_str_lossy())?
+}
+
+fn generate_one(a: Arena,g: Graph,batch: Batch,tok: Tokenizer,opt: Options,prompt: str) -> u8 needs { Gpu,std.sys.Stdio } fails { std.sys.IoError } {
+    let started = std.perf.now_ns()
+    let ids = batch.ids.clone()
+    let prefix: u64 = 0
+    if prompt.len() > 0 {
+        let .Some(input) = prompt_tokens(tok,prompt) else { return reject_prompt(opt,"invalid chat prompt")? }
+        prefix = input.len()
+        if prefix > g.tokens { return reject_prompt(opt,"prompt exceeds context")? }
+        for j in 0..prefix { ids[j] = input[j] }
+    } else {
+        while prefix < g.tokens && batch.labels[prefix] == -100 { prefix += 1 }
+        prefix += 1
+    }
+    let count = opt.count
+    if opt.interactive && prefix < g.tokens { count = std.num.min(count,g.tokens-prefix) }
+    if prefix+count > g.tokens { return reject_prompt(opt,"generation exceeds context")? }
+    for i in prefix..g.tokens { ids[i] = 151643 }
+    let result: Vec<u64> = []
+    let logits = zeros(g.vocab)
+    let pending = std.bytes.Bytes.new()
+    let first_token = started
+    let stopped = false
+    let rng = opt.seed
+    for i in 0..count {
+        let offset = a.slots[g.nodes.len()-1].x
+        let last = prefix+i-1
+        if opt.kv_cache {
+            // Starting at zero makes KV entries from earlier requests inaccessible
+            let first = if i == 0 { 0u64 } else { last }
+            if !cached_forward(a,g,ids.view_of()[first..(last+1)],first) { return problem("cached decode failed") }
+        } else {
+            if !gpu_forward(a,g,ids) { return problem("decode failed") }
+            if g.checkpointing {
+                if !tile_head(a,g,last,1,false) { return problem("decode projection failed") }
+            } else { offset += last*g.vocab }
+        }
+        if Gpu.get(a.ctx,offset,mut logits) != 0 { return problem("decode failed") }
+        let vocab = if opt.sample { tok.symbols.len() } else { g.vocab }
+        let .Some(best) = select_token(logits.view_of()[0..vocab],opt,mut rng) else {
+            return problem("invalid decode logits")
+        }
+        if i == 0 { first_token = std.perf.now_ns() }
+        result.push(best)
+        if best == 151645 || best == 151643 { stopped = true; break }
+        ids[prefix+i] = best
+        if opt.interactive || opt.text {
+            // A UTF-8 scalar can span multiple BPE tokens
+            tok.append_token(best,mut pending)
+            let piece = pending.to_str() ?? ""
+            if piece.len() > 0 {
+                terminal_text(piece)?
+                pending = std.bytes.Bytes.new()
+            }
+        }
+    }
+    let elapsed = std.perf.now_ns()-first_token
+    if opt.interactive || opt.text {
+        if pending.len() > 0 { terminal_text(pending.into_str_lossy())? }
+        output("")?
+        if !stopped && prefix+count == g.tokens { output("[Limite di contesto raggiunto]")? }
+    } else {
+        output("{\"tokens\":${std.json.encode(result)},\"text\":${std.json.encode(tok.decode_bpe(result))}}")?
+    }
+    if opt.stats {
+        let n = result.len()
+        let speed = if n > 1 && elapsed > 0 { (n-1).to_f64()*1e9/elapsed.to_f64() } else { 0.0 }
+        std.sys.Stdio.eprintln("{\"event\":\"response\",\"prompt_tokens\":$prefix,\"tokens\":$n,\"eos\":$stopped,\"prefill_ns\":${first_token-started},\"decode_ns\":$elapsed,\"decode_tokens_s\":$speed}")
+    }
+    0
+}
+
+fn generate_requests(a: Arena,g: Graph,batch: Batch,tok: Tokenizer,opt: Options,loading: u64) -> u8 needs { Gpu,std.sys.Stdio } fails { std.sys.IoError } {
+    if opt.top_k > tok.symbols.len() { return problem("top-k exceeds tokenizer vocabulary") }
+    if opt.base_only && !toggle_lora(a,g,false) { return problem("base selection failed") }
+    if opt.stats {
+        if Gpu.sync() != 0 { return problem("load failed") }
+        let load = std.perf.now_ns()-loading
+        std.sys.Stdio.eprintln("{\"event\":\"ready\",\"load_ns\":$load,\"context\":${g.tokens},\"arena_bytes\":${4*a.capacity},\"kv_bytes\":${a.kv_bytes}}")
+    }
+    if !opt.stdin && !opt.interactive { return generate_one(a,g,batch,tok,opt,opt.prompt)? }
+    if opt.interactive {
+        if opt.prompt.len() > 0 && generate_one(a,g,batch,tok,opt,opt.prompt)? != 0 { return 1 }
+        output("\nRichieste indipendenti. /base disattiva LoRA, /lora la riattiva. Invio per uscire.")?
+        std.sys.Stdio.write_out("> ")?
+    }
+    let line = std.bytes.Bytes.new()
+    while true {
+        let chunk = std.bytes.Bytes.new()
+        let eof = std.sys.Stdio.read_in(mut chunk)? == 0
+        if eof {
+            if line.len() == 0 { break }
+            chunk.push_byte(10)
+        }
+        for b in chunk.view_of() {
+            if b != 10 {
+                if line.len() <= 8192 { line.push_byte(b) }
+                continue
+            }
+            let prompt = (line.to_str() ?? "").clone()
+            if line.len() > 8192 { let _ = reject_prompt(opt,"input exceeds 8192 bytes")? }
+            else if line.len() > 0 && prompt.len() == 0 { let _ = reject_prompt(opt,"invalid UTF-8")? }
+            else if prompt.trim().len() == 0 {
+                if opt.interactive { return 0 }
+                let _ = reject_prompt(opt,"empty prompt")?
+            } else {
+                if prompt.ends_with("\r") { prompt = prompt[0..(prompt.len()-1)].clone() }
+                if opt.interactive && (prompt == "/base" || prompt == "/lora") {
+                    let enabled = prompt == "/lora"
+                    if !toggle_lora(a,g,enabled) { return problem("adapter switch failed") }
+                    output(if enabled { "LoRA attiva" } else { "Modello base" })?
+                } else if generate_one(a,g,batch,tok,opt,prompt)? != 0 { return 1 }
+            }
+            line = std.bytes.Bytes.new()
+            if opt.interactive && !eof { std.sys.Stdio.write_out("> ")? }
+        }
+        if eof { break }
+    }
+    0
+}

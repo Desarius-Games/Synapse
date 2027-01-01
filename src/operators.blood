@@ -1,0 +1,133 @@
+namespace synapse
+
+// Every backward returns contributions. Accumulation belongs to the graph
+fn normalize(x: [f32], d: u64, rms: bool, dy: [f32]) -> Vec<f32> {
+    let y = zeros(x.len())
+    for r in 0..x.len()/d {
+        let start = r*d
+        let mean: f32 = 0.0
+        if !rms {
+            for j in 0..d { mean += x[start+j] }
+            mean /= d.to_f32()
+        }
+        let sq: f32 = 0.0
+        for j in 0..d {
+            let z = x[start+j]-mean
+            sq += z*z
+        }
+        let eps: f32 = if rms { 0.000001 } else { 0.00001 }
+        let scale = 1.0 / std.f32.sqrt(sq/d.to_f32()+eps)
+        let sum: f32 = 0.0
+        let weighted: f32 = 0.0
+        for i in start..start+d {
+            y[i] = (x[i]-mean)*scale
+            if dy.len() != 0 {
+                if !rms { sum += dy[i] }
+                weighted += dy[i]*y[i]
+            }
+        }
+        if dy.len() != 0 {
+            for i in start..start+d {
+                y[i] = scale * (dy[i]-(sum+y[i]*weighted)/d.to_f32())
+            }
+        }
+    }
+    y
+}
+
+fn activate(x: [f32], silu: bool, dy: [f32]) -> Vec<f32> {
+    let y = zeros(x.len())
+    for i in 0..x.len() {
+        let z = x[i]
+        if silu {
+            let p = 1.0/(1.0+std.f32.exp(-z))
+            y[i] = if dy.len() == 0 { z*p } else { dy[i]*p*(1.0+z*(1.0-p)) }
+        } else {
+            let t = std.f32.tanh(0.7978845608*z*(1.0+0.044715*z*z))
+            let p = 0.5*(1.0+t)
+            y[i] = if dy.len() == 0 { z*p } else {
+                dy[i]*(p+0.5*z*(1.0-t*t)*0.7978845608*(1.0+3.0*0.044715*z*z))
+            }
+        }
+    }
+    y
+}
+
+// Split-half rotation, position reset at the beginning of each example
+fn rope(x: [f32], width: u64, head: u64, inverse: bool) -> Vec<f32> {
+    let y = zeros(x.len())
+    let half = head/2
+    for j in 0..half {
+        let freq = std.f32.pow(1000000.0, -j.to_f32()/half.to_f32())
+        for t in 0..x.len()/width {
+            let angle = freq*t.to_f32()
+            let c = std.f32.cos(angle)
+            let s = std.f32.sin(if inverse { -angle } else { angle })
+            for h in 0..width/head {
+                let i = t*width+h*head+j
+                y[i] = x[i]*c-x[i+half]*s
+                y[i+half] = x[i]*s+x[i+half]*c
+            }
+        }
+    }
+    y
+}
+
+struct Attention {
+    out: Vec<f32>
+    dk: Vec<f32>
+    dv: Vec<f32>
+}
+
+// Causal attention with shared K/V. Recompute softmax for the adjoint
+fn attention(q: [f32], k: [f32], v: [f32], width: u64, head: u64, dy: [f32]) -> Attention {
+    let t = q.len()/width
+    let kv = k.len()/t
+    assert width%kv == 0 && kv%head == 0 && k.len() == v.len()
+    let scale = 1.0/std.f32.sqrt(head.to_f32())
+    let out = zeros(q.len())
+    let dk = zeros(if dy.len() > 0 { k.len() } else { 0 })
+    let dv = zeros(dk.len())
+    let p = zeros(t)
+    let dp = zeros(t)
+    for i in 0..t {
+        for h in 0..width/head {
+            let a = i*width + h*head
+            let b = h/(width/kv)*head
+            let mx = std.f32.NEG_INFINITY
+            for j in 0..=i {
+                let start = j*kv+b
+                p[j] = dot(q[a..a+head], k[start..start+head], false)*scale
+                mx = std.f32.max(mx,p[j])
+            }
+            let denom: f32 = 0.0
+            for j in 0..=i {
+                p[j] = std.f32.exp(p[j]-mx)
+                denom += p[j]
+            }
+            let sum: f32 = 0.0
+            for j in 0..=i {
+                let start = j*kv+b
+                p[j] /= denom
+                if dy.len() == 0 {
+                    for u in 0..head { out[a+u] += p[j]*v[start+u] }
+                } else {
+                    for u in 0..head { dv[start+u] += p[j]*dy[a+u] }
+                    dp[j] = dot(dy[a..a+head], v[start..start+head], false)
+                    sum += p[j]*dp[j]
+                }
+            }
+            if dy.len() > 0 {
+                for j in 0..=i {
+                    let start = j*kv+b
+                    let ds = scale*p[j]*(dp[j]-sum)
+                    for u in 0..head {
+                        out[a+u] += ds*k[start+u]
+                        dk[start+u] += ds*q[a+u]
+                    }
+                }
+            }
+        }
+    }
+    Attention { out, dk, dv }
+}

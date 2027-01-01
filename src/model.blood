@@ -1,0 +1,160 @@
+namespace synapse
+
+fn Graph.norm(mut g: Graph, x: u64, name: str) -> u64 {
+    let n = g.op(if g.qwen { .Rms } else { .Layer },x,0,0)
+    let w = g.parameter("${name}.weight",1,g.width,1.0,false)
+    let y = g.op(.Mul,n,w,0)
+    if g.qwen { return y }
+    let b = g.parameter("${name}.bias",1,g.width,0.0,false)
+    g.op(.Add,y,b,0)
+}
+
+fn Graph.linear(mut g: Graph, x: u64, name: str, width: u64, bias: bool) -> u64 {
+    let input = g.nodes[x].cols
+    let w = g.parameter("${name}.weight",width,input,0.04,false)
+    let y = g.op(.Matmul,x,w,0)
+    if bias || !g.qwen {
+        let b = g.parameter("${name}.bias",1,width,0.0,false)
+        y = g.op(.Add,y,b,0)
+    }
+    if g.qwen {
+        let a = g.parameter("${name}.lora_A.weight",g.rank,input,if g.pretrained { 0.02 } else { 0.1 },true)
+        let b = g.parameter("${name}.lora_B.weight",width,g.rank,0.0,true)
+        let low = g.op(.Matmul,x,a,0)
+        let high = g.op(.Matmul,low,b,0)
+        let delta = g.op(.Scale,high,0,0)
+        g.nodes[delta].factor = 2.0
+        y = g.op(.Add,y,delta,0)
+    }
+    y
+}
+
+fn build_model(qwen: bool, seed: u64) -> Graph {
+    decoder(qwen,seed,false)
+}
+
+fn decoder(qwen: bool,seed: u64,pretrained: bool) -> Graph {
+    decoder_at(qwen,seed,pretrained,64)
+}
+
+fn allowed_context(context: u64) -> bool {
+    context == 64 || context == 128 || context == 256 || context == 512 || context == 1024 || context == 2048 || context == 4096
+}
+
+fn decoder_at(qwen: bool,seed: u64,pretrained: bool,context: u64) -> Graph {
+    decoder_variant(qwen,seed,pretrained,context,false)
+}
+
+fn decoder_variant(qwen: bool,seed: u64,pretrained: bool,context: u64,big: bool) -> Graph {
+    assert !big || (qwen && pretrained)
+    let tokens: u64 = if pretrained { context } else if qwen { 128 } else { 64 }
+    let g = Graph { qwen,seed,rng: seed,tokens }
+    if pretrained {
+        g.big = big
+        g.width = if big { 3584 } else { 896 }
+        g.vocab = if big { 152064 } else { 151936 }
+        g.head = if big { 128 } else { 64 }
+        g.rank = if big { 16 } else { 8 }
+        g.pretrained = true
+        g.cuda = true
+    }
+    let d = g.width
+    let vocab = g.vocab
+    let layers: u64 = if big { 28 } else if pretrained { 24 } else { 2 }
+    let embedding = g.parameter("model.embed_tokens.weight",vocab,d,0.04,false)
+    let x = g.op(.Gather,embedding,0,0)
+    if !qwen {
+        let pos = g.parameter("model.positions.weight",tokens,64,0.04,false)
+        x = g.op(.Add,x,pos,0)
+    }
+    for i in 0..layers {
+        let prefix = "model.layers.$i"
+        let attn = "${prefix}.self_attn"
+        let mlp = "${prefix}.mlp"
+        let kv: u64 = if big { 512 } else if pretrained { 128 } else if qwen { 32 } else { 64 }
+        let hidden: u64 = if big { 18944 } else if pretrained { 4864 } else if qwen { 192 } else { 256 }
+        g.starts.push(g.nodes.len())
+        let z = g.norm(x,"${prefix}.input_layernorm")
+        let q = g.linear(z,"${attn}.q_proj",d,true)
+        let k = g.linear(z,"${attn}.k_proj",kv,true)
+        let v = g.linear(z,"${attn}.v_proj",kv,true)
+        if qwen {
+            q = g.op(.Rope,q,0,0)
+            k = g.op(.Rope,k,0,0)
+        }
+        let attended = g.op(.Attend,q,k,v)
+        let o = g.linear(attended,"${attn}.o_proj",d,false)
+        x = g.op(.Add,x,o,0)
+        let norm = g.norm(x,"${prefix}.post_attention_layernorm")
+        let up = g.linear(norm,"${mlp}.up_proj",hidden,false)
+        let act: u64 = 0
+        if qwen {
+            let gate = g.linear(norm,"${mlp}.gate_proj",hidden,false)
+            let silu = g.op(.Silu,gate,0,0)
+            act = g.op(.Mul,up,silu,0)
+        } else {
+            act = g.op(.Gelu,up,0,0)
+        }
+        let down = g.linear(act,"${mlp}.down_proj",d,false)
+        x = g.op(.Add,x,down,0)
+        g.ends.push(x)
+    }
+    let norm = g.norm(x,"model.norm")
+    let head = if big || (qwen && !pretrained) { g.parameter("lm_head.weight",vocab,d,0.04,false) } else { embedding }
+    let _ = g.op(.Matmul,norm,head,0)
+    g
+}
+
+fn Graph.predict(mut g: Graph, ids: [u64]) -> u64 {
+    let padded = Vec.filled<u64>(g.tokens,258)
+    let count = std.num.min(ids.len(),g.tokens)
+    for i in 0..count { padded[i] = ids[ids.len()-count+i] }
+    g.forward(padded)
+    let last = g.nodes.len()-1
+    let row = (count-1)*260
+    let best: u64 = 0
+    for j in 1..260 {
+        if g.nodes[last].x[row+j] > g.nodes[last].x[row+best] { best = j }
+    }
+    best
+}
+
+fn Graph.loss(mut g: Graph, ids: [u64], targets: [i32]) -> Loss {
+    g.forward(ids)
+    cross_entropy(g.nodes[g.nodes.len()-1].x,targets,260)
+}
+
+test "causal masking, GQA and frozen base" {
+    for qwen in [false,true] {
+        let g = build_model(qwen,42)
+        let ids = Vec.filled<u64>(g.tokens,65)
+        let labels = Vec.filled<i32>(g.tokens,66)
+        let last = g.nodes.len()-1
+        g.forward(ids)
+        let first = g.nodes[last].x.slice(0,260*5)
+        ids[5] = 67
+        let ce = g.loss(ids,labels)
+        assert first == g.nodes[last].x.slice(0,260*5)
+        let base = g.nodes[0].x.clone()
+        g.backward(ids,ce.grad)
+        assert g.update()
+        assert (g.nodes[0].x == base) == qwen
+        if qwen {
+            for i in 0..g.nodes.len() {
+                if g.nodes[i].name.ends_with("lora_A.weight") {
+                    assert g.gradients[i] == zeros(g.nodes[i].x.len())
+                }
+                if g.nodes[i].name.ends_with("lora_B.weight") {
+                    assert g.nodes[i].x != zeros(g.nodes[i].x.len())
+                }
+            }
+            let second = g.loss(ids,labels)
+            g.backward(ids,second.grad)
+            for i in 0..g.nodes.len() {
+                if g.nodes[i].name.ends_with("lora_A.weight") {
+                    assert g.gradients[i] != zeros(g.nodes[i].x.len())
+                }
+            }
+        }
+    }
+}

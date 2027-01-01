@@ -1,0 +1,27 @@
+namespace synapse
+
+// Nominal 32B shapes only, no claim of fit or GPU execution
+fn memory_plan(t: u64, batch: u64, rank: u64) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if t == 0 || t > 32768 || batch == 0 || batch > 128 || rank == 0 || rank > 256 {
+        return problem("expected 1..32768 context, 1..128 microbatch, 1..256 rank")
+    }
+    let d: u64 = 5120
+    let f: u64 = 27648
+    let kv: u64 = 1024
+    let vocab: u64 = 152064
+    let blocks: u64 = 64
+    let linear = blocks*(2*d*d+2*d*kv+3*d*f)
+    let nf4 = linear/2
+    let scales = linear/64 + (linear/64/256)*4
+    let io = 2*2*d*vocab
+    let other = ((blocks*2+1)*d+blocks*(d+2*kv))*2
+    let lora = blocks*rank*(4*d+2*(d+kv)+3*(d+f))
+    let state = lora*16
+    let boundary = blocks*batch*t*d*2
+    let logits = batch*t*vocab*4
+    let persistent = nf4+scales+io+other+state
+    output("{\"profile\":\"qwen32-5090\",\"kind\":\"estimate\",\"unit\":\"bytes\",\"context\":$t,\"rank\":$rank,\"microbatch\":$batch,\"nf4_codes\":$nf4,\"double_quant_scales\":$scales,\"embedding_head\":$io,\"norm_bias\":$other,\"adapter_parameters\":$lora,\"adapter_training\":$state,\"persistent_subtotal\":$persistent,\"checkpoint_inputs\":$boundary,\"dense_logits\":$logits,\"peak\":null,\"fits\":null}")?
+    0
+}
+
+test "dense logits at T=2048" { assert 2048u64*152064*4 == 1188*1024*1024 }

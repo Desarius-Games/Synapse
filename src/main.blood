@@ -1,0 +1,9 @@
+namespace synapse
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let .Some(opt) = parse(std.os.args()) else {
+        std.sys.Stdio.eprintln("synapse doctor|selftest|train|resume|verify|generate|plan [options]")
+        return 2
+    }
+    run(opt) catch { e => problem("${e.kind} ${e.path}") }
+}

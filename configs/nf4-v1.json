@@ -1,0 +1,58 @@
+{
+  "conversion": {
+    "source_sha256": "f9523886352217ded3aeeef552b381af79d568c6d49a4b9e423288cea56b0a44",
+    "archive_sha256": "d4d7c42d7818e230554a9659abf47733aec6e23ccf4ff89816af231ed52043eb",
+    "bytes": 457037640,
+    "layers": 168,
+    "version": 1,
+    "torch": "2.10.0+cu128",
+    "bitsandbytes": "0.48.2",
+    "block": 64,
+    "nested_block": 256,
+    "source_type": "BF16",
+    "quantization_input": "F32",
+    "decoded_type": "F32"
+  },
+  "profile": "qwen05-qlora-cuda",
+  "revision": "ea3f2471cf1b1f0db85067f1ef93848e38e88c25",
+  "compute": "F32",
+  "rank": 8,
+  "alpha": 16,
+  "batch": 1,
+  "contexts": [
+    64,
+    128,
+    256,
+    512
+  ],
+  "block_layout": [
+    "mean_f32",
+    "secondary_absmax_f32",
+    "scale_codes_u8",
+    "nf4_high_nibble_first_u8"
+  ],
+  "timing": "Sampled device footprint and synchronized step wall times. No throughput ratios without repeated matched trials.",
+  "parity": {
+    "logits_atol": 0.0005,
+    "logits_rtol": 0.0002,
+    "loss_atol": 0.0001,
+    "gradients_rel_l2": 0.003,
+    "deltas_rel_l2": 0.003,
+    "weights_atol": 1e-05,
+    "weights_rtol": 0.0001,
+    "steps": [
+      1,
+      4
+    ]
+  },
+  "heldout": {
+    "seed": 42,
+    "temperature": 0,
+    "steps": 20,
+    "context": 128,
+    "max_new_tokens": 48,
+    "metric": "C# compiled and all checks passed per unseen task. No retry. Compare LoRA versus QLoRA.",
+    "max_pass_at_1_drop": 0.0,
+    "maximum_nll_increase": 0.1
+  }
+}

@@ -1,0 +1,98 @@
+namespace synapse
+
+// NF4 block size 64, one FP32 absmax per block. First element occupies the high nibble
+const NF4: [f32;16] = [
+    -1.0, -0.696192801, -0.5250730515, -0.3949174881,
+    -0.2844413817, -0.1847734302, -0.09105003625, 0.0,
+    0.07958029956, 0.1609302014, 0.24611230195, 0.3379152417,
+    0.44070982933, 0.5626170039, 0.7229568362, 1.0
+]
+
+fn nf4_index(z: f32) -> u8 {
+    let lo: u64 = 0
+    let hi: u64 = 15
+    while lo < hi {
+        let middle = (lo+hi)/2
+        let threshold = (NF4[middle]+NF4[middle+1])*0.5
+        if z > threshold { lo = middle+1 }
+        else { hi = middle }
+    }
+    lo.to_u8()
+}
+
+fn quantize_nf4(values: [f32],mut codes: [u8],mut absmax: [f32]) -> bool {
+    if values.len() == 0 || codes.len() != (values.len()+1)/2 || absmax.len() != (values.len()+63)/64 {
+        return false
+    }
+    for block in 0..absmax.len() {
+        let start = block*64
+        let end = std.num.min(start+64,values.len())
+        let scale: f32 = 0.0
+        for i in start..end {
+            if !std.f32.is_finite(values[i]) { return false }
+            scale = std.f32.max(scale,std.f32.abs(values[i]))
+        }
+        absmax[block] = scale
+        let i = start
+        while i < end {
+            if scale == 0.0 { codes[i/2] = 0 }
+            else {
+                let x = nf4_index(values[i]*(1.0/scale))
+                let y = if i+1 < end { nf4_index(values[i+1]*(1.0/scale)) } else { 7u8 }
+                codes[i/2] = (x<<4)|y
+            }
+            i += 2
+        }
+    }
+    true
+}
+
+fn nf4_value(bytes: [u8], scales: [f32], index: u64) -> f32 {
+    let code = if index%2 == 0 { bytes[index/2]>>4 } else { bytes[index/2]&15 }
+    NF4[code.to_u64()]*scales[index/64]
+}
+
+@export("synapse_v1_nf4_pack")
+pub fn nf4_pack(values: [f32],mut codes: [u8],mut scales: [f32]) -> i32 {
+    if quantize_nf4(values,mut codes,mut scales) { 0 } else { -1 }
+}
+
+@export("synapse_v1_nf4_unpack")
+pub fn nf4_unpack(codes: [u8],scales: [f32],mut values: [f32]) -> i32 {
+    if values.len() == 0 || codes.len() != (values.len()+1)/2 || scales.len() != (values.len()+63)/64 { return -1 }
+    for v in scales { if !std.f32.is_finite(v) || v < 0.0 { return -1 } }
+    for i in 0..values.len() { values[i] = nf4_value(codes,scales,i) }
+    0
+}
+
+// Single frozen projection and its input adjoint, without a dense copy of the base
+@export("synapse_v1_nf4_linear")
+pub fn nf4_linear(codes: [u8],scales: [f32],x: [f32],dy: [f32],mut y: [f32],mut dx: [f32]) -> i32 {
+    if x.len() == 0 || dy.len() == 0 || x.len() > 200000 || dy.len() > 200000 ||
+        y.len() != dy.len() || dx.len() != x.len() { return -1 }
+    let count = x.len()*dy.len()
+    if codes.len() != (count+1)/2 || scales.len() != (count+63)/64 { return -1 }
+    for v in scales { if !std.f32.is_finite(v) || v < 0.0 { return -1 } }
+    for j in 0..dx.len() { dx[j] = 0.0 }
+    for i in 0..y.len() {
+        let sum: f32 = 0.0
+        for j in 0..x.len() {
+            let w = nf4_value(codes,scales,i*x.len()+j)
+            sum += x[j]*w
+            dx[j] += dy[i]*w
+        }
+        y[i] = sum
+    }
+    0
+}
+
+test "NF4 nibble order, zero block, tail and invalid lengths" {
+    let x = zeros(65)
+    let bytes = Vec.filled<u8>(33,255)
+    let scales = zeros(2)
+    x[64] = 1.0
+    assert quantize_nf4(x,mut bytes,mut scales)
+    assert bytes[0] == 0 && bytes[32] == 247 && scales[0] == 0.0 && scales[1] == 1.0
+    assert nf4_value(bytes,scales,64) == 1.0
+    assert !quantize_nf4(x,mut bytes.items.slice_mut(0,32),mut scales)
+}

@@ -1,0 +1,15 @@
+{
+  "name": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+  "revision":"ea3f2471cf1b1f0db85067f1ef93848e38e88c25",
+  "weights_sha256":"f9523886352217ded3aeeef552b381af79d568c6d49a4b9e423288cea56b0a44",
+  "source_dtype":"BF16","compute":"FP32","context":64,"batch":1,
+  "lora":{"rank":8,"alpha":16,"dropout":0,"targets":["q_proj","k_proj","v_proj","o_proj","up_proj","gate_proj","down_proj"]},
+  "adamw":{"lr":0.0001,"betas":[0.9,0.999],"eps":0.0001,"decay":0.0},
+  "strict_parity":{"logits_atol":0.0005,"logits_rtol":0.0002,"loss_atol":0.0001,"gradients_rel_l2":0.003,"deltas_rel_l2":0.003,"weights_atol":0.00001,"weights_rtol":0.0001,"steps":[1,4]},
+  "fixtures":[
+    ["Complete this C# function. Return the next tick. Output only the code.","int Next(int tick) { return tick + 1; }"],
+    ["Write one HLSL line that guards a dispatch with id.x and count.","if (id.x >= count) { return; }"],
+    ["Write a C++ function that tests whether hp is positive.","bool alive(int hp) { return hp > 0; }"],
+    ["Write a C# method that resets an integer counter passed by reference.","void Reset(ref int count) { count = 0; }"]
+  ]
+}

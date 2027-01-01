@@ -1,0 +1,35 @@
+namespace synapse
+
+@derive(std.Json)
+struct BasePart {
+    size: u64
+    elements: u64
+    sha256: str
+}
+
+fn in_part(name: str,part: u64) -> bool {
+    if part < 28 { return name.starts_with("model.layers.$part.") }
+    if part == 28 { return name == "model.embed_tokens.weight" || name == "model.norm.weight" }
+    name == "lm_head.weight"
+}
+
+// Pin the ordered directory before parsing any sizes. Keep only one shard in host memory
+fn transfer_big(a: Arena,g: Graph,check: bool) -> bool needs { Gpu,std.sys.Host } fails { std.sys.IoError } {
+    let path = model_path(true)
+    let config = std.sys.Fs.read_regular_bounded_nofollow("$path/config.json",8192)?
+    if digest(config.view_of()) != "c0242402ad6a13b331ea320feea8c7e3776ffb7a4eff0757b9cd667e116d9a28" { return false }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$path/nf4/parts.json",8192)?
+    if digest(bytes.view_of()) != QWEN7_NF4_SHA { return false }
+    let parts = std.json.decode<Vec<BasePart>>(bytes.to_str() ?? "") catch { _ => return false }
+    if parts.len() != 30 { return false }
+    let total: u64 = 0
+    for part in 0..parts.len() {
+        let rec = parts[part]
+        if rec.size > 1_100_000_000 { return false }
+        let raw = std.sys.Fs.read_regular_bounded_nofollow("$path/nf4/$part.safetensors",rec.size)?
+        if raw.len() != rec.size || digest(raw.view_of()) != rec.sha256 { return false }
+        if !(transfer_part(a,g,raw.view_of(),check,part,rec.elements) ?? false) { return false }
+        total += rec.elements
+    }
+    total == 7_615_616_512
+}

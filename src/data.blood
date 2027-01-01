@@ -1,0 +1,55 @@
+namespace synapse
+
+@derive(std.Json)
+struct Batch {
+    ids: Vec<u64>
+    labels: Vec<i32>
+}
+
+fn encode(text: str) -> Vec<u64> {
+    let ids: Vec<u64> = [256]
+    for i in 0..text.len() { ids.push(text.byte(i).to_u64()) }
+    ids
+}
+
+fn example(prefix: str, answer: str, length: u64) -> Batch {
+    let full = encode("$prefix$answer")
+    full.push(257)
+    let ids = Vec.filled<u64>(length,258)
+    let labels = Vec.filled<i32>(length,-100)
+    for i in 0..std.num.min(length,full.len()-1) {
+        ids[i] = full[i]
+        if i >= prefix.len() { labels[i] = full[i+1].to_i32() }
+    }
+    Batch { ids, labels }
+}
+
+// Original code fixtures. Separate repeated sequence for memorization
+fn corpus(qwen: bool, overfit: bool) -> Vec<Batch> {
+    let len: u64 = if qwen { 128 } else { 64 }
+    let examples: Vec<Batch> = []
+    if overfit {
+        examples.push(example("", "int tick(int t) { return t + 1; }\n", len))
+        return examples
+    }
+    let prompts = ["int tick", "float hit", "uint lane", "bool alive"]
+    let answers = ["(int t) { return t + 2; }\n", "(float h) { return max(h - 1.0, 0.0); }\n",
+        "(uint i) { return i & 31u; }\n", "(int hp) { return hp > 0; }\n"]
+    for i in 0..prompts.len() {
+        let prompt = prompts[i]
+        let answer = answers[i]
+        if qwen { examples.push(example(prompt,answer,len)) }
+        else { examples.push(example("", "$prompt$answer",len)) }
+    }
+    examples
+}
+
+fn digest(b: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(b)) }
+
+test "SFT alignment, Unicode, truncation and padding" {
+    let b = example("é","a",6)
+    assert b.labels[0] == -100 && b.labels[1] == -100
+    assert b.labels[2] == 97 && b.ids[3] == 97
+    assert b.labels[3] == 257 && b.labels[4] == -100 && b.ids[4] == 258
+    assert example("abc","def",2).labels[1] == -100
+}

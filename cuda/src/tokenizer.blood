@@ -1,0 +1,132 @@
+namespace synapse
+
+struct Tokenizer {
+    symbols: Vec<str>
+    code: Vec<u64>
+    raw: Vec<u8>
+    merges: Map<u64,u64>
+    pattern: str
+}
+
+fn read_vocab(bytes: [u8]) -> Option<Tokenizer> fails { std.json.Bad } {
+    let json = std.json.Cursor.new(bytes)
+    let model = json.field("model")?
+    let pattern = json.field("pre_tokenizer")?.field("pretokenizers")?.index(0)?.field("pattern")?.field("Regex")?.as_str()?
+    let lookup = Map.new<str,u64>()
+    let symbols = Vec.filled<str>(151665,"")
+    let vocab = model.field("vocab")?
+    while vocab.next_field()? is .Some(entry) {
+        let id = entry.value.as_u64()?
+        let key = entry.key_str()?
+        if id >= 151643 || symbols[id] != "" { return .None }
+        symbols[id] = key.clone()
+        lookup.insert(key,id)
+    }
+    let added = json.field("added_tokens")?
+    while added.next_elem()? is .Some(entry) {
+        let id = entry.field("id")?.as_u64()?
+        symbols[id] = entry.field("content")?.as_str()?
+    }
+    let merges = Map.new<u64,u64>()
+    let pairs = model.field("merges")?
+    let rank: u64 = 0
+    while pairs.next_elem()? is .Some(entry) {
+        let pair = entry.as_str()?.split(" ")
+        if pair.len() != 2 { return .None }
+        let left = lookup.get(pair[0]) ?? std.u64.MAX
+        let right = lookup.get(pair[1]) ?? std.u64.MAX
+        let id = lookup.get("${pair[0]}${pair[1]}") ?? std.u64.MAX
+        if left > 151642 || right > 151642 || id > 151642 { return .None }
+        merges.insert((left << 32)|right,(rank << 32)|id)
+        rank += 1
+    }
+    let raw = Vec.filled<u8>(512,0)
+    let code = Vec.filled<u64>(256,0)
+    let next: u64 = 256
+    for b in 0..256 {
+        let cp = b
+        if b < 33 || (b > 126 && b < 161) || b == 173 { cp = next; next += 1 }
+        raw[cp] = b.to_u8()
+        let symbol = std.bytes.Bytes.new()
+        let _ = symbol.push_scalar(cp.to_u32())
+        code[b] = lookup.get(symbol.to_str() ?? "") ?? 151643
+        if code[b] >= 256 { return .None }
+    }
+    .Some(Tokenizer { symbols,code,raw,merges,pattern })
+}
+
+fn load_tokenizer(big: bool) -> Option<Tokenizer> needs { std.sys.Host } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow("${model_path(big)}/tokenizer.json",7100000)?
+    if digest(data.view_of()) != "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539" { return .None }
+    read_vocab(data.view_of()) ?? .None
+}
+
+fn Tokenizer.piece(tok: Tokenizer, bytes: [u8], mut result: Vec<u64>) {
+    let word = Vec.with_capacity<u64>(bytes.len())
+    for b in bytes { word.push(tok.code[b.to_u64()]) }
+    while word.len() > 1 {
+        let best = std.u64.MAX
+        let at: u64 = 0
+        for i in 1..word.len() {
+            let pair = (word[i-1]<<32)|word[i]
+            let match_id = tok.merges.get(pair) ?? std.u64.MAX
+            if match_id < best { best = match_id; at = i }
+        }
+        if best == std.u64.MAX { break }
+        word[at-1] = best & 4294967295
+        let removed = word.remove(at) ?? std.u64.MAX
+        assert removed != std.u64.MAX
+    }
+    for id in word { result.push(id) }
+}
+
+fn Tokenizer.encode_bpe(tok: Tokenizer, text: str) -> Option<Vec<u64>> needs { Gpu } {
+    if text.len() > 8192 { return .None }
+    let offset: u64 = 0
+    let ids = Vec.new<u64>()
+    while offset < text.len() {
+        let stop = text.len()
+        let special: u64 = 0
+        for id in 151643..tok.symbols.len() {
+            let index = text.find_from(tok.symbols[id],offset) ?? text.len()
+            if index < stop { stop = index; special = id }
+        }
+        if stop > offset {
+            let buf = Vec.filled<u8>((stop-offset)*4+8,0)
+            let ends = Vec.filled<u64>(buf.len(),0)
+            let count = Gpu.spans(tok.pattern,text[offset..stop],mut buf,mut ends)
+            if count <= 0 { return .None }
+            let start: u64 = 0
+            for i in 0..count.to_u64() {
+                tok.piece(buf.view_of()[start..ends[i]],mut ids)
+                start = ends[i]
+            }
+        }
+        offset = stop
+        if special != 0 {
+            ids.push(special)
+            offset += tok.symbols[special].len()
+        }
+    }
+    .Some(ids)
+}
+
+fn Tokenizer.append_token(tok: Tokenizer, id: u64, mut out: std.bytes.Bytes) {
+    if id >= tok.symbols.len() { out.push_str("�"); return }
+    if id >= 151643 { out.push_str(tok.symbols[id]); return }
+    for c in tok.symbols[id].chars() {
+        let cp: u32 = c
+        out.push_byte(tok.raw[cp.to_u64()])
+    }
+}
+
+fn Tokenizer.decode_bpe(tok: Tokenizer, ids: [u64]) -> str {
+    let out = std.bytes.Bytes.new()
+    for id in ids { tok.append_token(id,mut out) }
+    out.into_str_lossy()
+}
+
+fn prompt_tokens(tok: Tokenizer, prompt: str) -> Option<Vec<u64>> needs { Gpu } {
+    if prompt.contains("<|im_start|>") || prompt.contains("<|im_end|>") { return .None }
+    tok.encode_bpe("<|im_start|>system\nYou write game code.<|im_end|>\n<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")
+}

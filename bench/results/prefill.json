@@ -1,0 +1,30 @@
+{
+  "full": [
+    {
+      "prompt_tokens": 4018,
+      "prefill_ns": 1110206548
+    },
+    {
+      "prompt_tokens": 21,
+      "prefill_ns": 719027767
+    },
+    {
+      "prompt_tokens": 4018,
+      "prefill_ns": 715022476
+    }
+  ],
+  "cached": [
+    {
+      "prompt_tokens": 4018,
+      "prefill_ns": 1188075532
+    },
+    {
+      "prompt_tokens": 21,
+      "prefill_ns": 44833862
+    },
+    {
+      "prompt_tokens": 4018,
+      "prefill_ns": 829517051
+    }
+  ]
+}

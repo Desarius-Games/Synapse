@@ -1,0 +1,176 @@
+namespace synapse
+
+fn zeros(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
+
+fn dot(x: [f32], w: [f32], simd_on: bool) -> f32 {
+    let k: u64 = 0
+    let s: f32 = 0.0
+    if simd_on && x.len() >= 8 {
+        let v = std.simd.f32x8.splat(0.0)
+        while k + 8 <= x.len() {
+            let a = std.simd.f32x8.load_slice(x, k)
+            let b = std.simd.f32x8.load_slice(w, k)
+            v = std.simd.f32x8.add(v, std.simd.f32x8.mul(a, b))
+            k += 8
+        }
+        s = std.simd.f32x8.reduce_add(v)
+    }
+    while k < x.len() { s += x[k] * w[k]; k += 1 }
+    s
+}
+
+// Two input rows share each load of four output channels
+fn tiled_project(x: [f32],w: [f32],mut y: [f32],m: u64,n: u64,k: u64) {
+    let i: u64 = 0
+    while i < m {
+        let j: u64 = 0
+        while j < n {
+            let s00 = std.simd.f32x8.splat(0.0)
+            let s01 = std.simd.f32x8.splat(0.0)
+            let s02 = std.simd.f32x8.splat(0.0)
+            let s03 = std.simd.f32x8.splat(0.0)
+            let s10 = std.simd.f32x8.splat(0.0)
+            let s11 = std.simd.f32x8.splat(0.0)
+            let s12 = std.simd.f32x8.splat(0.0)
+            let s13 = std.simd.f32x8.splat(0.0)
+            let t: u64 = 0
+            while t < k {
+                let x0 = std.simd.f32x8.load_slice(x,i*k+t)
+                let x1 = std.simd.f32x8.load_slice(x,(i+1)*k+t)
+                let w0 = std.simd.f32x8.load_slice(w,(j+0)*k+t)
+                s00 = std.simd.f32x8.add(s00,std.simd.f32x8.mul(x0,w0))
+                s10 = std.simd.f32x8.add(s10,std.simd.f32x8.mul(x1,w0))
+                let w1 = std.simd.f32x8.load_slice(w,(j+1)*k+t)
+                s01 = std.simd.f32x8.add(s01,std.simd.f32x8.mul(x0,w1))
+                s11 = std.simd.f32x8.add(s11,std.simd.f32x8.mul(x1,w1))
+                let w2 = std.simd.f32x8.load_slice(w,(j+2)*k+t)
+                s02 = std.simd.f32x8.add(s02,std.simd.f32x8.mul(x0,w2))
+                s12 = std.simd.f32x8.add(s12,std.simd.f32x8.mul(x1,w2))
+                let w3 = std.simd.f32x8.load_slice(w,(j+3)*k+t)
+                s03 = std.simd.f32x8.add(s03,std.simd.f32x8.mul(x0,w3))
+                s13 = std.simd.f32x8.add(s13,std.simd.f32x8.mul(x1,w3))
+                t += 8
+            }
+            y[(i+0)*n+j+0] = std.simd.f32x8.reduce_add(s00)
+            y[(i+0)*n+j+1] = std.simd.f32x8.reduce_add(s01)
+            y[(i+0)*n+j+2] = std.simd.f32x8.reduce_add(s02)
+            y[(i+0)*n+j+3] = std.simd.f32x8.reduce_add(s03)
+            y[(i+1)*n+j+0] = std.simd.f32x8.reduce_add(s10)
+            y[(i+1)*n+j+1] = std.simd.f32x8.reduce_add(s11)
+            y[(i+1)*n+j+2] = std.simd.f32x8.reduce_add(s12)
+            y[(i+1)*n+j+3] = std.simd.f32x8.reduce_add(s13)
+            j += 4
+        }
+        i += 2
+    }
+}
+
+// Contiguous row-major matrices, RHS stored by output channel
+fn project(x: [f32], w: [f32], k: u64, simd_on: bool) -> Vec<f32> {
+    let m = x.len() / k
+    let n = w.len() / k
+    assert x.len() == m*k && w.len() == n*k
+    let y = zeros(m*n)
+    if simd_on && m%2 == 0 && n%4 == 0 && k%8 == 0 {
+        tiled_project(x,w,mut y,m,n,k)
+        return y
+    }
+    for i in 0..m {
+        for j in 0..n {
+            y[i*n+j] = dot(x[i*k..i*k+k], w[j*k..j*k+k], simd_on)
+        }
+    }
+    y
+}
+
+fn transpose(x: [f32], cols: u64) -> Vec<f32> {
+    let rows = x.len() / cols
+    let y = zeros(x.len())
+    for i in 0..rows {
+        for j in 0..cols { y[j*rows+i] = x[i*cols+j] }
+    }
+    y
+}
+
+struct Loss {
+    value: f32 = 0.0
+    grad: Vec<f32>
+    valid: u64 = 0
+}
+
+// Targets are already aligned. Zero valid labels means no optimizer update
+fn cross_entropy(x: [f32], target: [i32], n: u64) -> Loss {
+    assert x.len() == target.len()*n && n > 0
+    let ce = Loss { grad: zeros(x.len()) }
+    for i in 0..target.len() {
+        if target[i] == -100 { continue }
+        assert target[i] >= 0 && target[i].to_u64() < n
+        let row = i*n
+        let t = row + target[i].to_u64()
+        let mx = x[row]
+        for j in 1..n { mx = std.f32.max(mx, x[row+j]) }
+        let sum: f32 = 0.0
+        for j in 0..n {
+            let e = std.f32.exp(x[row+j]-mx)
+            ce.grad[row+j] = e
+            sum += e
+        }
+        ce.value += (mx-x[t]) + std.f32.ln(sum)
+        for j in 0..n { ce.grad[row+j] /= sum }
+        ce.grad[t] -= 1.0
+        ce.valid += 1
+    }
+    if ce.valid > 0 {
+        ce.value /= ce.valid.to_f32()
+        for v in mut ce.grad { v /= ce.valid.to_f32() }
+    }
+    ce
+}
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a-b) <= 0.000001 }
+
+fn analytical_match(loss: f32, grad: [f32], weight: [f32], next: f32) -> bool {
+    if !near(loss, 0.69314718056) || !near(next, 0.66845964801) { return false }
+    for i in 0..4 {
+        let sign: f32 = if i == 0 || i == 3 { 1.0 } else { -1.0 }
+        if !near(grad[i], -0.25*sign) || !near(weight[i], 0.025*sign) { return false }
+    }
+    true
+}
+
+fn analytic(ignored: f32, wrong: bool) -> bool {
+    let x: Vec<f32> = [1.0,0.0,0.0,1.0,ignored,ignored]
+    let t: Vec<i32> = [0,1,-100]
+    let w = zeros(4)
+    let ce = cross_entropy(project(x, transpose(w,2), 2, false), t, 2)
+    let dw = project(transpose(x,2), transpose(ce.grad,2), 3, false)
+    if wrong {
+        ce.value *= 2.0/3.0
+        for v in mut dw { v *= 2.0/3.0 }
+    }
+    let velocity = zeros(4)
+    sgd(mut w,dw,mut velocity,0.1,0.0)
+    let next = cross_entropy(project(x, transpose(w,2), 2, false), t, 2)
+    analytical_match(ce.value, dw, w, next.value)
+}
+
+fn selftest() -> bool {
+    let x: Vec<f32> = [10001.0,10000.0,-10000.0,-9999.0]
+    let ignored: Vec<i32> = [-100,-100]
+    let t: Vec<i32> = [0,1]
+    let empty = cross_entropy(x, ignored, 2)
+    analytic(9.0,false) && analytic(-10000.0,false) && !analytic(9.0,true) &&
+        empty.valid == 0 && empty.grad == zeros(4) &&
+        near(cross_entropy(x,t,2).value, 0.3132616875)
+}
+
+test "analytical SGD, stable loss, ignored rows and negative control" { assert selftest() }
+
+test "SIMD tail and transpose" {
+    let x = Vec.filled<f32>(37*257,0.0)
+    let w = Vec.filled<f32>(513*257,0.0)
+    for i in 0..x.len() { x[i] = (i%31).to_f32() - 15.0 }
+    for i in 0..w.len() { w[i] = (i%23).to_f32() - 11.0 }
+    assert transpose(transpose(x,257),37) == x
+    assert project(x,w,257,false) == project(x,w,257,true)
+}

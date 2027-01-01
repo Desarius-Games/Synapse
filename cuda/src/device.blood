@@ -1,0 +1,445 @@
+namespace synapse
+
+@repr(C)
+struct Args {
+    op: u64 = 0
+    rows: u64 = 1
+    cols: u64 = 1
+    extra: u64 = 1
+    head: u64 = 16
+    x: u64 = 0
+    b: u64 = 0
+    c: u64 = 0
+    y: u64 = 0
+    dx: u64 = 0
+    db: u64 = 0
+    dc: u64 = 0
+    dy: u64 = 0
+    tmp: u64 = 0
+    aux: u64 = 0
+    factor: f32 = 1.0
+    root: f32 = 1.0
+    keep: f32 = 1.0
+}
+
+@derive(Copy)
+struct Slot {
+    x: u64 = 0
+    dx: u64 = 0
+    m: u64 = 0
+    v: u64 = 0
+    tmp: u64 = 0
+    packed: u64 = 0
+    kv: u64 = 0
+}
+
+struct Arena {
+    slots: Vec<Slot> = []
+    capacity: u64 = 64
+    grad: u64 = 0
+    ids: u64 = 0
+    labels: u64 = 0
+    loss: u64 = 0
+    score_grad: u64 = 0
+    invalid: u64 = 0
+    ctx: u64 = 0
+    tables: u64 = 0
+    dense: u64 = 0
+    rounded: u64 = 0
+    block_grad: u64 = 0
+    block_size: u64 = 0
+    compressed_bytes: u64 = 0
+    kv_bytes: u64 = 0
+}
+
+fn Arena.reserve(mut a: Arena, n: u64) -> u64 {
+    let at = a.capacity
+    a.capacity += ((n+63)/64)*64
+    at
+}
+
+// Training keeps a residual per checkpoint, cached generation needs only one chunk per layer
+const PREFILL_ROWS: u64 = 512
+
+fn plan_arena(g: Graph, cache: bool) -> Arena {
+    assert !cache || (g.pretrained && g.checkpointing)
+    let a = Arena {}
+    let rows = if cache { std.num.min(g.tokens,PREFILL_ROWS) } else { g.tokens }
+    a.ids = a.reserve(rows)
+    if !cache {
+        a.labels = a.reserve(g.tokens)
+        a.loss = a.reserve(g.tokens)
+    }
+    let hidden: u64 = if g.big { 18944 } else { 4864 }
+    // One group of query heads shares scratch storage with NF4 expansion on the same stream
+    let scratch = if cache && g.tokens > 512 { rows*g.tokens*(if g.big { 4u64 } else { 2u64 }) } else { 0u64 }
+    if g.nf4 {
+        a.tables = a.reserve(272)
+        a.dense = a.reserve(std.num.max(scratch,hidden*g.width/(if g.bf16 { 2 } else { 1 })))
+        if g.bf16 { a.rounded = a.reserve(rows*hidden/2) }
+    } else if scratch != 0 { a.dense = a.reserve(scratch) }
+    let score_count = g.tokens*g.tokens*(g.width/g.head)
+    if !cache { a.score_grad = a.reserve(score_count) }
+    let shared = if g.checkpointing && !cache { a.reserve(score_count) } else { 0u64 }
+    let block: u64 = 0
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        let count = n.rows*n.cols
+        let s = Slot {}
+        if cache && n.op != .Weight {
+            assert n.rows == g.tokens
+            count = if i+1 == g.nodes.len() { n.cols } else { rows*n.cols }
+        } else if g.checkpointing && i+1 == g.nodes.len() {
+            count = std.num.min(g.tokens,128)*n.cols
+        }
+        if n.op == .Attend {
+            if cache {
+                let entries = 2*g.tokens*g.nodes[n.b].cols
+                s.kv = a.reserve(entries)
+                a.kv_bytes += 4*entries
+            } else { s.tmp = if g.checkpointing { shared } else { a.reserve(score_count) } }
+        }
+        if g.checkpointing && block < g.starts.len() && i >= g.starts[block] {
+            if i == g.ends[block] { block += 1 }
+            else if n.op != .Weight {
+                a.slots.push(s)
+                continue
+            }
+        }
+        if g.nf4 && n.op == .Weight && !n.train && n.rows > 1 &&
+            n.name != "model.embed_tokens.weight" && n.name != "lm_head.weight" {
+            assert count%16384 == 0 && count <= hidden*g.width
+            let words = 1+count/16384+count/256+count/8
+            s.x = a.reserve(words)
+            s.packed = count
+            a.compressed_bytes += 4*words
+        } else {
+            s.x = a.reserve(count)
+        }
+        if n.op == .Weight && n.train && !cache {
+            s.m = a.reserve(count)
+            s.v = a.reserve(count)
+        }
+        a.slots.push(s)
+    }
+    if g.checkpointing {
+        assert block == g.starts.len() && block > 0
+        let start = a.capacity
+        let high = start
+        for layer in 0..block {
+            a.capacity = start
+            for i in g.starts[layer]..g.ends[layer] {
+                let n = g.nodes[i]
+                if n.op != .Weight {
+                    assert a.slots[i].x == 0
+                    a.slots[i].x = a.reserve(rows*n.cols)
+                }
+            }
+            high = std.num.max(high,a.capacity)
+        }
+        // K/V slots outlive all layers, scratch activations are shared and no adjoints are needed
+        if cache { a.capacity = high; return a }
+        a.block_grad = high
+        for layer in 0..block {
+            a.capacity = a.block_grad
+            for i in g.starts[layer]..g.ends[layer] {
+                let n = g.nodes[i]
+                if n.op != .Weight && n.train { a.slots[i].dx = a.reserve(n.rows*n.cols) }
+            }
+            high = std.num.max(high,a.capacity)
+        }
+        a.capacity = high
+        a.block_size = high-a.block_grad
+    }
+    a.grad = a.capacity
+    a.invalid = a.reserve(1)
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        if n.train && a.slots[i].dx == 0 {
+            let count = if g.checkpointing && i+1 == g.nodes.len() { std.num.min(g.tokens,128)*n.cols } else { n.rows*n.cols }
+            a.slots[i].dx = a.reserve(count)
+        }
+    }
+    a
+}
+
+fn upload(a: Arena, g: Graph) -> bool needs { Gpu } {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].op != .Weight || (g.pretrained && !g.nodes[i].train) { continue }
+        let s = a.slots[i]
+        if Gpu.put(a.ctx,s.x,g.nodes[i].x) != 0 { return false }
+        if g.nodes[i].train && s.m != 0 {
+            if Gpu.put(a.ctx,s.m,g.states[i].m) != 0 || Gpu.put(a.ctx,s.v,g.states[i].v) != 0 { return false }
+        }
+    }
+    true
+}
+
+fn download(a: Arena, mut g: Graph, trace: bool) -> bool needs { Gpu } {
+    for i in 0..g.nodes.len() {
+        let s = a.slots[i]
+        if g.nodes[i].op != .Weight || (g.pretrained && !g.nodes[i].train) { continue }
+        if Gpu.get(a.ctx,s.x,mut g.nodes[i].x) != 0 { return false }
+        if g.nodes[i].train {
+            if Gpu.get(a.ctx,s.m,mut g.states[i].m) != 0 || Gpu.get(a.ctx,s.v,mut g.states[i].v) != 0 { return false }
+            if trace {
+                g.gradients[i] = zeros(g.nodes[i].x.len())
+                if Gpu.get(a.ctx,s.dx,mut g.gradients[i]) != 0 { return false }
+            }
+        }
+    }
+    if trace {
+        let last = g.nodes.len()-1
+        g.nodes[last].x = zeros(g.tokens*g.vocab)
+        if Gpu.get(a.ctx,a.slots[last].x,mut g.nodes[last].x) != 0 { return false }
+    }
+    true
+}
+
+fn dispatch(a: Arena, g: Graph, i: u64, back: bool) -> bool needs { Gpu } {
+    dispatch_rows(a,g,i,back,g.nodes[i].rows,0)
+}
+
+fn dispatch_rows(a: Arena, g: Graph, i: u64, back: bool, rows: u64, first: u64) -> bool needs { Gpu } {
+    let n = g.nodes[i]
+    if n.op == .Weight || (back && !n.train) { return true }
+    if rows == 0 || first+rows > n.rows || (a.kv_bytes != 0 && (back || rows > PREFILL_ROWS)) { return false }
+    let y = a.slots[i]
+    let x = a.slots[n.a]
+    let b = a.slots[n.b]
+    let c = a.slots[n.c]
+    let k = g.nodes[n.a].cols
+    if n.op == .Matmul {
+        let rhs = b.x
+        if b.packed != 0 {
+            if back && x.dx == 0 { return true }
+            if b.dx != 0 || b.packed != n.cols*k { return false }
+            if g.bf16 {
+                let src = if back { y.dx } else { x.x }
+                let count = rows*(if back { n.cols } else { k })
+                if Gpu.expand_bf(a.ctx,b.x,a.tables,a.dense,b.packed) != 0 ||
+                    Gpu.round_bf(a.ctx,src,a.rounded,count) != 0 { return false }
+                if back { return Gpu.gemm(a.ctx,a.rounded,a.dense,x.dx,rows,k,n.cols,12) == 0 }
+                return Gpu.gemm(a.ctx,a.rounded,a.dense,y.x,rows,n.cols,k,10) == 0
+            }
+            if Gpu.expand(a.ctx,b.x,a.tables,a.dense,b.packed) != 0 { return false }
+            rhs = a.dense
+        }
+        if !back { return Gpu.gemm(a.ctx,x.x,rhs,y.x,rows,n.cols,k,2) == 0 }
+        if x.dx != 0 && Gpu.gemm(a.ctx,y.dx,rhs,x.dx,n.rows,k,n.cols,4) != 0 { return false }
+        if b.dx != 0 && Gpu.gemm(a.ctx,y.dx,x.x,b.dx,n.cols,k,n.rows,5) != 0 { return false }
+        return true
+    }
+    let arg = Args { rows, cols: n.cols, head: g.head, x: x.x, y: y.x,
+        dx: x.dx, dy: if back { y.dx } else { 0 }, factor: n.factor }
+    match n.op {
+        .Add | .Mul => {
+            arg.op = if n.op == .Add { 1 } else { 2 }
+            arg.b = b.x
+            arg.db = b.dx
+            arg.extra = g.nodes[n.b].rows*g.nodes[n.b].cols
+        },
+        .Scale => arg.op = 3,
+        .Gelu => arg.op = 4,
+        .Silu => arg.op = 5,
+        .Layer => arg.op = 6,
+        .Rms => arg.op = 7,
+        .Rope => {
+            if a.kv_bytes == 0 { arg.op = 8 }
+            else { arg.op = 15; arg.extra = first }
+        },
+        .Gather => { arg.op = 9; arg.b = a.ids; arg.extra = g.nodes[n.a].rows },
+        .Attend => {
+            if y.kv != 0 {
+                let kv = CacheArgs { rows, first, capacity: g.tokens, width: n.cols, kv: g.nodes[n.b].cols,
+                    head: g.head, q: x.x, k: b.x, v: c.x, dst: y.x, cache: y.kv, scratch: a.dense }
+                return Gpu.cached_attention(a.ctx,kv) == 0
+            }
+            arg.op = 10
+            arg.b = b.x
+            arg.c = c.x
+            arg.db = b.dx
+            arg.dc = c.dx
+            arg.extra = g.nodes[n.b].cols
+            arg.tmp = y.tmp
+            arg.aux = a.score_grad
+        },
+        .Weight | .Matmul => return false
+    }
+    Gpu.launch(a.ctx,arg) == 0
+}
+
+fn gpu_forward(a: Arena,g: Graph,ids: [u64]) -> bool needs { Gpu } {
+    let input = zeros(ids.len())
+    for i in 0..ids.len() {
+        if ids[i] >= g.vocab { return false }
+        input[i] = ids[i].to_f32()
+    }
+    if Gpu.put(a.ctx,a.ids,input) != 0 { return false }
+    for i in 0..g.nodes.len() {
+        if g.checkpointing && i+1 == g.nodes.len() { break }
+        if !dispatch(a,g,i,false) { return false }
+    }
+    true
+}
+
+// The frozen output projection needs no dW. Finish each tile including dX before reusing its logits
+fn tile_head(a: Arena,g: Graph,first: u64,rows: u64,back: bool) -> bool needs { Gpu } {
+    let last = g.nodes.len()-1
+    let n = g.nodes[last]
+    let x = a.slots[n.a]
+    let b = a.slots[n.b]
+    let y = a.slots[last]
+    if first+rows > g.tokens || rows > 128 || b.dx != 0 || b.packed != 0 { return false }
+    if back {
+        return Gpu.gemm(a.ctx,y.dx,b.x,x.dx+first*g.width,rows,g.width,g.vocab,4) == 0
+    }
+    Gpu.gemm(a.ctx,x.x+first*g.width,b.x,y.x,rows,g.vocab,g.width,2) == 0
+}
+
+fn tiled_loss(a: Arena,g: Graph,batch: Batch,valid: u64) -> bool needs { Gpu } {
+    let pred = a.slots[g.nodes.len()-1]
+    if Gpu.clear(a.ctx,a.loss,g.tokens) != 0 { return false }
+    let first: u64 = 0
+    while first < g.tokens {
+        let rows = std.num.min(g.tokens-first,128)
+        let active = false
+        for i in first..(first+rows) {
+            if batch.labels[i] != -100 { active = true; break }
+        }
+        if active {
+            if !tile_head(a,g,first,rows,false) || Gpu.clear(a.ctx,pred.dx,rows*g.vocab) != 0 { return false }
+            let arg = Args { op: if g.serial_loss { 11 } else { 13 }, rows, cols: g.vocab, extra: valid,
+                x: pred.x, b: a.labels+first, y: a.loss+first, dx: pred.dx }
+            if Gpu.launch(a.ctx,arg) != 0 || !tile_head(a,g,first,rows,true) { return false }
+        }
+        first += rows
+    }
+    true
+}
+
+struct Evaluation { value: f32, valid: u64 }
+
+fn gpu_loss(a: Arena,g: Graph,batch: Batch) -> Option<Evaluation> needs { Gpu } {
+    let labels = zeros(g.tokens)
+    let valid: u64 = 0
+    for i in 0..g.tokens {
+        let label = batch.labels[i]
+        if label != -100 {
+            if label < 0 || label.to_u64() >= g.vocab { return .None }
+            valid += 1
+        }
+        labels[i] = label.to_f32()
+    }
+    if valid == 0 || Gpu.clear(a.ctx,a.grad,a.capacity-a.grad) != 0 { return .None }
+    if !gpu_forward(a,g,batch.ids) || Gpu.put(a.ctx,a.labels,labels) != 0 { return .None }
+    if g.checkpointing {
+        if !tiled_loss(a,g,batch,valid) { return .None }
+    } else {
+        let pred = a.slots[g.nodes.len()-1]
+        let arg = Args { op: if g.serial_loss { 11 } else { 13 }, rows: g.tokens, cols: g.vocab, extra: valid, x: pred.x,
+            b: a.labels, y: a.loss, dx: pred.dx }
+        if Gpu.launch(a.ctx,arg) != 0 { return .None }
+    }
+    let loss = zeros(g.tokens)
+    if Gpu.get(a.ctx,a.loss,mut loss) != 0 { return .None }
+    let value: f32 = 0.0
+    for item in loss { value += item }
+    if !std.f32.is_finite(value) { return .None }
+    .Some(Evaluation { value,valid })
+}
+
+// Walk a contiguous branch in reverse, excluding its shared input
+fn backward_branch(a: Arena, g: Graph, first: u64, last: u64) -> bool needs { Gpu } {
+    let j = last
+    while j > first {
+        if !dispatch(a,g,j,true) { return false }
+        j -= 1
+    }
+    true
+}
+
+fn gpu_update(a: Arena, mut g: Graph) -> bool needs { Gpu } {
+    let i = g.nodes.len()
+    let remaining: u64 = 0
+    if g.checkpointing {
+        i -= 1
+        remaining = g.ends.len()
+    }
+    while i > 0 {
+        i -= 1
+        if remaining > 0 && i == g.ends[remaining-1] {
+            remaining -= 1
+            if Gpu.clear(a.ctx,a.block_grad,a.block_size) != 0 { return false }
+            // The residual at i is persistent and carries its incoming gradient
+            for j in g.starts[remaining]..i {
+                if !dispatch(a,g,j,false) { return false }
+            }
+        }
+        if !dispatch(a,g,i,true) { return false }
+        // Eager accumulates up before gate at the shared normalized input
+        // Keep the forward graph, parameter initialization and archive order intact
+        let n = g.nodes[i]
+        if g.eager_order && n.op == .Mul && g.nodes[n.b].op == .Silu {
+            let up = n.a
+            let gate = g.nodes[n.b].a
+            let post = g.nodes[g.nodes[up].a].a
+            if post >= up || up >= gate || gate >= n.b || n.b+1 != i ||
+                g.nodes[g.nodes[gate].a].a != post || g.nodes[post].op != .Mul { return false }
+            if !backward_branch(a,g,post,up) || !backward_branch(a,g,up,n.b) { return false }
+            i = post+1
+        }
+    }
+    if remaining != 0 { return false }
+    let step = g.step+1
+    let lr: f32 = if g.pretrained { 0.0001 } else if g.qwen { 0.005 } else { 0.003 }
+    let bc1 = 1.0-std.f64.pow(0.9,step.to_f64())
+    let bc2 = std.f64.sqrt(1.0-std.f64.pow(0.999,step.to_f64()))
+    // Eager AdamW casts the step size and reciprocal after the host-side divisions
+    let factor = if g.eager_order { (0.0001/bc1).to_f32() } else { lr/bc1.to_f32() }
+    let root = if g.eager_order { (1.0/bc2).to_f32() } else { bc2.to_f32() }
+    for j in 0..g.nodes.len() {
+        let n = g.nodes[j]
+        if n.op != .Weight || !n.train { continue }
+        let s = a.slots[j]
+        let wd: f32 = if g.qwen || n.rows == 1 { 0.0 } else { 0.01 }
+        let op = Args { op: 12, rows: n.rows, cols: n.cols, x: s.x, dx: s.dx,
+            b: s.m, c: s.v, tmp: a.invalid, factor, root, keep: 1.0-lr*wd }
+        if Gpu.launch(a.ctx,op) != 0 { return false }
+    }
+    let status = zeros(1)
+    if Gpu.get(a.ctx,a.invalid,mut status) != 0 || status[0].to_bits() != 0 { return false }
+    g.step = step
+    true
+}
+
+fn gpu_case(ignored: f32,op: u64,denom: u64) -> bool needs { Gpu } {
+    let p: u64 = 0
+    let code = Gpu.open(1024,mut p)
+    defer Gpu.close(p)
+    let x: Vec<f32> = [1.0,0.0,0.0,1.0,ignored,ignored]
+    let t: Vec<f32> = [0.0,1.0,-100.0]
+    if code != 0 || Gpu.put(p,64,x) != 0 || Gpu.put(p,128,t) != 0 { return false }
+    let ce = Args { op, rows: 3, cols: 2, extra: denom, x: 256, b: 128, y: 320, dx: 384 }
+    let step = Args { op: 14, cols: 4, x: 192, dx: 448, factor: 0.1 }
+    let before = zeros(3)
+    let after = zeros(3)
+    let dw = zeros(4)
+    let w = zeros(4)
+    if Gpu.gemm(p,64,192,256,3,2,2,0) != 0 || Gpu.launch(p,ce) != 0 ||
+        Gpu.get(p,320,mut before) != 0 || Gpu.gemm(p,64,384,448,2,2,3,1) != 0 ||
+        Gpu.get(p,448,mut dw) != 0 || Gpu.launch(p,step) != 0 || Gpu.get(p,192,mut w) != 0 ||
+        Gpu.gemm(p,64,192,256,3,2,2,0) != 0 || Gpu.launch(p,ce) != 0 ||
+        Gpu.get(p,320,mut after) != 0 { return false }
+    analytical_match(before[0]+before[1]+before[2],dw,w,after[0]+after[1]+after[2]) == (denom == 2)
+}
+
+fn gpu_analytic() -> u8 needs { Gpu, std.sys.Stdio } {
+    for op in [11u64,13u64] {
+        if !gpu_case(9.0,op,2) || !gpu_case(-10000.0,op,2) || !gpu_case(9.0,op,3) {
+            return problem("CUDA analytic failure")
+        }
+    }
+    std.sys.Stdio.eprintln("PASS CUDA FP32 GEMM, masked CE serial and parallel, gradients, SGD, negative denominator")
+    0
+}

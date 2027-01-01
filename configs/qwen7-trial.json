@@ -1,0 +1,16 @@
+{
+  "profile": "qwen7-qlora-cuda",
+  "model": "Qwen/Qwen2.5-Coder-7B-Instruct",
+  "revision": "c03e6d358207e414f1eca0bb1891e29f1db0e242",
+  "manifest": "e10579be36d9be8b70ee678b3b2e88122d63757dd273c6d207bb69e17b028241",
+  "initial": "56548e724e904738f0280ce5f3c0a899c2198e57bd283ccbca6682eeabadc0c8",
+  "batches": "9c501b9eebc013525ad0426ef677f9282b439c1c17cc62a7c078494c71d4f496",
+  "shape": [1,128],
+  "labels": "Already shifted, -100 ignored, mean over valid targets. Causal attention. Positions 0..127.",
+  "batches_in_order": [0,1,2,3],
+  "trace_steps": [1,4],
+  "lora": {"rank":16,"alpha":32,"targets":["q_proj","k_proj","v_proj","o_proj","up_proj","gate_proj","down_proj"]},
+  "adamw": {"lr":0.0001,"eps":0.0001,"betas":[0.9,0.999],"weight_decay":0.0},
+  "tolerance": {"atol":0.01,"rtol":0.05,"max_relative_l2":0.05,"min_cosine":0.995},
+  "scope": "Numerical comparison only. All logits and losses checked elementwise. Gradient and delta gates per tensor. No speed ratio."
+}

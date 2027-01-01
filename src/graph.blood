@@ -1,0 +1,260 @@
+namespace synapse
+
+@derive(Copy, Eq)
+enum Op { Weight, Gather, Matmul, Add, Mul, Scale, Layer, Rms, Gelu, Silu, Rope, Attend }
+
+struct Node {
+    op: Op
+    rows: u64
+    cols: u64
+    a: u64 = 0
+    b: u64 = 0
+    c: u64 = 0
+    name: str = ""
+    train: bool = false
+    factor: f32 = 1.0
+    x: Vec<f32> = []
+}
+
+struct Moment {
+    m: Vec<f32> = []
+    v: Vec<f32> = []
+}
+
+struct Graph {
+    nodes: Vec<Node> = []
+    gradients: Vec<Vec<f32>> = []
+    states: Vec<Moment> = []
+    seed: u64
+    rng: u64
+    step: u64 = 0
+    qwen: bool
+    vectorized: bool = true
+    cuda: bool = false
+    serial_loss: bool = false
+    pretrained: bool = false
+    nf4: bool = false
+    big: bool = false
+    checkpointing: bool = false
+    bf16: bool = false
+    eager_order: bool = false
+    rank: u64 = 8
+    starts: Vec<u64> = []
+    ends: Vec<u64> = []
+    width: u64 = 64
+    vocab: u64 = 260
+    tokens: u64
+    head: u64 = 16
+}
+
+fn Graph.append(mut g: Graph, move n: Node) -> u64 {
+    let i = g.nodes.len()
+    let count = if n.train && n.op == .Weight { n.rows*n.cols } else { 0 }
+    g.states.push(Moment { m: zeros(count), v: zeros(count) })
+    g.gradients.push([])
+    g.nodes.push(n)
+    i
+}
+
+fn Graph.parameter(mut g: Graph, name: str, rows: u64, cols: u64, init: f32, adapter: bool) -> u64 {
+    let external = g.pretrained && !adapter
+    let x = zeros(if external { 0 } else { rows*cols })
+    if init != 0.0 && !external {
+        for v in mut x {
+            if init == 1.0 { v = 1.0 }
+            else {
+                g.rng = g.rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                v = ((g.rng >> 40).to_f32() / 8388608.0 - 1.0) * init
+            }
+        }
+    }
+    let train = !g.qwen || adapter
+    g.append(Node { op: .Weight, rows, cols, train, name: name.clone(), x })
+}
+
+fn Graph.op(mut g: Graph, kind: Op, a: u64, b: u64, c: u64) -> u64 {
+    let cols = if kind == .Matmul { g.nodes[b].rows } else { g.nodes[a].cols }
+    let rows = g.tokens
+    if kind == .Matmul { assert g.nodes[a].cols == g.nodes[b].cols }
+    if kind == .Add || kind == .Mul {
+        assert g.nodes[b].cols == cols && (g.nodes[b].rows == 1 || g.nodes[b].rows == rows)
+    }
+    let train = g.nodes[a].train || g.nodes[b].train || g.nodes[c].train
+    g.append(Node { op: kind, rows, cols, a, b, c, train })
+}
+
+fn evaluate(nodes: Vec<Node>, i: u64, ids: [u64], head: u64, vectorized: bool) -> Vec<f32> {
+    let n = nodes[i]
+    let a = nodes[n.a]
+    let b = nodes[n.b]
+    let empty: Vec<f32> = []
+    match n.op {
+        .Weight => a.x.clone(),
+        .Gather => {
+            let y = zeros(ids.len()*a.cols)
+            for t in 0..ids.len() {
+                for j in 0..a.cols { y[t*a.cols+j] = a.x[ids[t]*a.cols+j] }
+            }
+            y
+        },
+        .Matmul => project(a.x,b.x,a.cols,vectorized),
+        .Add | .Mul => {
+            let y = zeros(a.x.len())
+            for j in 0..y.len() {
+                let v = b.x[j%b.x.len()]
+                y[j] = if n.op == .Add { a.x[j]+v } else { a.x[j]*v }
+            }
+            y
+        },
+        .Scale => {
+            let y = a.x.clone()
+            for v in mut y { v *= n.factor }
+            y
+        },
+        .Rms | .Layer => normalize(a.x,a.cols,n.op == .Rms,empty),
+        .Gelu | .Silu => activate(a.x,n.op == .Silu,empty),
+        .Rope => rope(a.x,a.cols,head,false),
+        .Attend => attention(a.x,b.x,nodes[n.c].x,a.cols,head,empty).out
+    }
+}
+
+fn Graph.forward(mut g: Graph, ids: [u64]) {
+    assert ids.len() == g.tokens
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].op != .Weight {
+            let value = evaluate(g.nodes,i,ids,g.head,g.vectorized)
+            g.nodes[i].x = value
+        }
+    }
+}
+
+fn accumulate(mut grads: Vec<Vec<f32>>, i: u64, move dx: Vec<f32>) {
+    if grads[i].len() == 0 { grads[i] = dx }
+    else {
+        assert grads[i].len() == dx.len()
+        for j in 0..dx.len() { grads[i][j] += dx[j] }
+    }
+}
+
+fn adjoint(nodes: Vec<Node>, i: u64, ids: [u64], head: u64, vectorized: bool, mut grads: Vec<Vec<f32>>) {
+    let n = nodes[i]
+    let a = nodes[n.a]
+    let b = nodes[n.b]
+    let dy = std.mem.replace(mut grads[i], Vec.new<f32>())
+    match n.op {
+        .Weight => {},
+        .Gather => {
+            let dx = zeros(a.x.len())
+            for t in 0..ids.len() {
+                for j in 0..a.cols { dx[ids[t]*a.cols+j] += dy[t*a.cols+j] }
+            }
+            accumulate(mut grads,n.a,dx)
+        },
+        .Matmul => {
+            if a.train {
+                accumulate(mut grads,n.a,project(dy,transpose(b.x,b.cols),b.rows,vectorized))
+            }
+            if b.train {
+                let dw = project(transpose(dy,n.cols),transpose(a.x,a.cols),n.rows,vectorized)
+                accumulate(mut grads,n.b,dw)
+            }
+        },
+        .Add | .Mul => {
+            let da = zeros(a.x.len())
+            let db = zeros(b.x.len())
+            for j in 0..dy.len() {
+                let k = j%b.x.len()
+                da[j] = if n.op == .Mul { dy[j]*b.x[k] } else { dy[j] }
+                db[k] += if n.op == .Mul { dy[j]*a.x[j] } else { dy[j] }
+            }
+            if a.train { accumulate(mut grads,n.a,da) }
+            if b.train { accumulate(mut grads,n.b,db) }
+        },
+        .Scale => {
+            for v in mut dy { v *= n.factor }
+            accumulate(mut grads,n.a,dy)
+        },
+        .Layer | .Rms => accumulate(mut grads,n.a,normalize(a.x,a.cols,n.op == .Rms,dy)),
+        .Gelu | .Silu => accumulate(mut grads,n.a,activate(a.x,n.op == .Silu,dy)),
+        .Rope => accumulate(mut grads,n.a,rope(dy,a.cols,head,true)),
+        .Attend => {
+            let r = attention(a.x,b.x,nodes[n.c].x,a.cols,head,dy)
+            accumulate(mut grads,n.a,r.out)
+            accumulate(mut grads,n.b,r.dk)
+            accumulate(mut grads,n.c,r.dv)
+        }
+    }
+}
+
+fn Graph.backward(mut g: Graph, ids: [u64], move grad: Vec<f32>) {
+    let i = g.nodes.len()-1
+    for dx in mut g.gradients { dx = [] }
+    g.gradients[i] = grad
+    while i > 0 {
+        if g.nodes[i].op != .Weight && g.gradients[i].len() > 0 {
+            adjoint(g.nodes,i,ids,g.head,g.vectorized,mut g.gradients)
+        }
+        i -= 1
+    }
+}
+
+fn adamw8(mut x: [f32], dx: [f32], mut m: [f32], mut v: [f32],
+          correction: f32, root: f32, keep: f32) {
+    let b1 = std.simd.f32x8.splat(0.1)
+    let b2 = std.simd.f32x8.splat(0.999)
+    let dv = std.simd.f32x8.splat(0.001)
+    let eps = std.simd.f32x8.splat(0.0001)
+    let bc1 = std.simd.f32x8.splat(correction)
+    let bc2 = std.simd.f32x8.splat(root)
+    let scale = std.simd.f32x8.splat(keep)
+    let i: u64 = 0
+    while i < x.len() {
+        let grad = std.simd.f32x8.load_slice(dx,i)
+        let prev = std.simd.f32x8.load_slice(m,i)
+        let variance = std.simd.f32x8.load_slice(v,i)
+        let w = std.simd.f32x8.load_slice(x,i)
+        let a = std.simd.f32x8.add(prev,std.simd.f32x8.mul(b1,std.simd.f32x8.sub(grad,prev)))
+        let b = std.simd.f32x8.add(std.simd.f32x8.mul(b2,variance),
+            std.simd.f32x8.mul(std.simd.f32x8.mul(dv,grad),grad))
+        let denom = std.simd.f32x8.add(std.simd.f32x8.div(std.simd.f32x8.sqrt(b),bc2),eps)
+        let next = std.simd.f32x8.sub(std.simd.f32x8.mul(w,scale),std.simd.f32x8.div(std.simd.f32x8.mul(bc1,a),denom))
+        std.simd.f32x8.store_slice(a,mut m,i)
+        std.simd.f32x8.store_slice(b,mut v,i)
+        std.simd.f32x8.store_slice(next,mut x,i)
+        i += 8
+    }
+}
+
+fn adamw(mut x: Vec<f32>, dx: [f32], mut state: Moment, step: u64, lr: f32, decay: f32, vectorized: bool) {
+    let bc1 = (1.0-std.f64.pow(0.9,step.to_f64())).to_f32()
+    let bc2 = std.f64.sqrt(1.0-std.f64.pow(0.999,step.to_f64())).to_f32()
+    if vectorized && x.len()%8 == 0 {
+        adamw8(mut x,dx,mut state.m,mut state.v,lr/bc1,bc2,1.0-lr*decay)
+        return
+    }
+    for j in 0..x.len() {
+        let grad = dx[j]
+        state.m[j] += 0.1*(grad-state.m[j])
+        state.v[j] = 0.999*state.v[j] + 0.001*grad*grad
+        let denom = std.f32.sqrt(state.v[j])/bc2 + 0.0001
+        x[j] = x[j]*(1.0-lr*decay) - (lr/bc1)*state.m[j]/denom
+    }
+}
+
+fn Graph.update(mut g: Graph) -> bool {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].op == .Weight && g.nodes[i].train {
+            if g.gradients[i].len() != g.nodes[i].x.len() { return false }
+            for v in g.gradients[i] { if !std.f32.is_finite(v) { return false } }
+        }
+    }
+    g.step += 1
+    let lr: f32 = if g.qwen { 0.005 } else { 0.003 }
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].op == .Weight && g.nodes[i].train {
+            let decay: f32 = if g.qwen || g.nodes[i].rows == 1 { 0.0 } else { 0.01 }
+            adamw(mut g.nodes[i].x, g.gradients[i], mut g.states[i], g.step, lr, decay, g.vectorized)
+        }
+    }
+    true
+}

@@ -1,0 +1,59 @@
+name: Share a benchmark reproduction
+description: Help compare the same workload on another CPU or a single GPU.
+title: "[Benchmark] Workload and hardware"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please read BENCHMARKS.md first. This issue is public. Omit private prompts, credentials, machine names, local paths, raw logs, customer data and model weights.
+  - type: input
+    id: version
+    attributes:
+      label: Synapse version or commit
+    validations:
+      required: true
+  - type: dropdown
+    id: benchmark
+    attributes:
+      label: Which experiment did you run?
+      options:
+        - B03 CPU training
+        - B06 LoRA training
+        - B11 short inference
+        - KV cache
+        - Activation checkpointing
+        - 4096 restart
+    validations:
+      required: true
+  - type: textarea
+    id: platform
+    attributes:
+      label: Hardware and software
+      description: CPU, GPU and VRAM, OS, driver, CUDA, Blood and reference package versions. Indicate other activity or power limits.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and changes
+      description: Include the suite, precision and any changes to inputs, defaults or build flags.
+    validations:
+      required: true
+  - type: dropdown
+    id: correctness
+    attributes:
+      label: Correctness checks
+      options:
+        - Passed
+        - Failed
+        - Out of memory
+        - Unsupported or blocked
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Results or failure details
+      description: Include all process pairs and units. For a failed check, share the stage and a sanitized error instead of a speed ratio.
+    validations:
+      required: true

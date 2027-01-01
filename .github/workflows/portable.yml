@@ -1,0 +1,17 @@
+name: Public release checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/public.py
+      - run: python3 bench/results.py
+      - run: python3 bench/plot.py --check
+      - run: python3 bench/modes.py
+      - run: python3 scripts/package.py
+      - run: bash scripts/bootstrap.sh
+      - run: bash scripts/demo.sh cpu

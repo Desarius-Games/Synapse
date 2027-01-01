@@ -1,0 +1,7 @@
+* text=auto eol=lf
+# Preserve the original byte representation of legacy release scripts and measurements.
+*.cmd -text whitespace=cr-at-eol
+*.ps1 -text whitespace=cr-at-eol
+evidence/** -text
+*.jsonl text eol=lf
+*.blood text eol=lf

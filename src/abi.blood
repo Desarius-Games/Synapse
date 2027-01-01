@@ -1,0 +1,40 @@
+namespace synapse
+
+// Thread-affine opaque handles. CPU diagnostic profiles only
+@export("synapse_v1_open")
+pub fn open_model(profile: u32,seed: u64) -> u64 {
+    if profile > 1 { return 0 }
+    let g = build_model(profile == 1,seed)
+    match std.hot.try_box_new(g) { .Ok(handle) => handle, .Err(_) => 0 }
+}
+
+@export("synapse_v1_step")
+pub fn train_step(handle: u64,mut loss: f32) -> i32 {
+    let .Some(g) = std.hot.try_box_take<Graph>(handle) else { return -1 }
+    let batches = corpus(g.qwen,false)
+    let batch = batches[g.step%batches.len()]
+    let ce = g.loss(batch.ids,batch.labels)
+    loss = ce.value
+    g.backward(batch.ids,ce.grad)
+    let ok = g.update()
+    if std.hot.try_box_put(handle,g).is_some() { return -2 }
+    if ok { 0 } else { -3 }
+}
+
+// Query with length zero, then pass a caller-owned buffer of at least the returned size
+@export("synapse_v1_snapshot")
+pub fn snapshot(handle: u64,mut dst: [u8],mut step: u64) -> u64 {
+    let .Some(g) = std.hot.try_box_take<Graph>(handle) else { return 0 }
+    let raw = archive(g,.Resume)
+    step = g.step
+    if std.hot.try_box_put(handle,g).is_some() { return 0 }
+    if dst.len() >= raw.len() {
+        for i in 0..raw.len() { dst[i] = raw[i] }
+    }
+    raw.len()
+}
+
+@export("synapse_v1_close")
+pub fn close_model(handle: u64) -> i32 {
+    if std.hot.try_box_drop<Graph>(handle) { 0 } else { -1 }
+}
