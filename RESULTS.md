@@ -1,8 +1,34 @@
-# What changed inside Synapse?
+# Synapse benchmark results
 
 Dario Visaggio · Desarius Games S.r.l. · [0.1.0-alpha.2](CITATION.cff) · 1 January 2027
 
 Two questions matter for a native Transformer engine. Does a specific optimization help on the same inputs? How does the resulting engine compare with a widely used implementation? We ran both kinds of tests on a Core Ultra 9 285K and one RTX 5090 under Ubuntu 24.04 on WSL2. A second series used rebuilt binaries and freshly generated example checkpoints on the same machine.
+
+## Time to finish the same work
+
+Each cell gives the median of three measured totals. For each process, we summed the time for all 20 training steps or 24 generation requests after warmup. The GPU reference was PyTorch eager with Transformers and PEFT. Both engines used the same inputs and FP32 compute. Timings exclude setup, compilation and model loading.
+
+### First series
+
+| Same work, lower time wins | PyTorch | Synapse | Time with Synapse |
+| --- | ---: | ---: | ---: |
+| GPU · Qwen 0.5B LoRA, 20 training steps | 2.26 s | **1.09 s** | **52% less** |
+| GPU · Qwen 7B, 24 replies of 16 tokens | 23.42 s | **17.28 s** | **26% less** |
+| CPU · Tiny GPT, 20 steps vs eager | **44.4 ms** | 57.0 ms | 28% more |
+| CPU · Tiny GPT, 20 steps vs `torch.compile` | **39.9 ms** | 57.0 ms | 43% more |
+
+### Clean rebuild
+
+| Same work, lower time wins | PyTorch | Synapse | Time with Synapse |
+| --- | ---: | ---: | ---: |
+| GPU · Qwen 0.5B LoRA, 20 training steps | 2.02 s | **1.05 s** | **48% less** |
+| GPU · Qwen 7B, 24 replies of 16 tokens | 28.08 s | **16.89 s** | **40% less** |
+| CPU · Tiny GPT, 20 steps vs eager | **47.6 ms** | 58.2 ms | 22% more |
+| CPU · Tiny GPT, 20 steps vs `torch.compile` | **36.6 ms** | 58.2 ms | 59% more |
+
+The last column compares the unrounded median times relative to PyTorch. For example, the first 20 LoRA steps saved about 1.17 seconds. Completing the same work in half the time means roughly twice the throughput. The chart below computes throughput ratios within each process pair before taking the median, so those ratios can differ slightly from a conversion of these times.
+
+The 7B reference took 4.66 seconds longer in the second series. Synapse took 0.39 seconds less. Repeat the test before assuming a particular gain on other hardware. [First samples](bench/results) · [Rebuild samples](bench/results/reproduction) · [Protocol](BENCHMARKS.md)
 
 ## One change at a time
 

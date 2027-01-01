@@ -22,6 +22,14 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def median_times_ns(data):
+    """Sum the timed steps/requests in each process before taking its engine's median."""
+    totals = {}
+    for run in data['runs']:
+        totals.setdefault(run['engine'], []).append(sum(run['ns']))
+    return {engine: median(values) for engine, values in totals.items()}
+
+
 def export(name, folder):
     """Select fields explicitly. Keep machine names, prompts and run paths private."""
     spec = ROOT / 'workloads' / (name + '.json')
@@ -100,6 +108,7 @@ def verify(data):
     ratios = {e:round(median(a/b for a,b in zip(rates['synapse'], values, strict=True)), 3)
               for e,values in rates.items() if e != 'synapse'}
     require(ratios == data['ratios'], 'paired ratios differ')
+    print(name, 'median total seconds', {e:round(ns/1e9,6) for e,ns in median_times_ns(data).items()})
     print(name, 'median rates', {e:round(median(x),2) for e,x in rates.items()}, 'paired ratios', ratios)
 
 

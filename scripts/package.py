@@ -13,6 +13,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+README = 'README.public.md' if (ROOT / 'README.public.md').is_file() else 'README.md'
 VERSION = (ROOT / 'VERSION').read_text().strip()
 NAME = 'Synapse-' + VERSION
 NOTICES = ['LICENSE', 'NOTICE', 'VERSION', 'CITATION.cff', 'RELEASE.md',
@@ -30,7 +31,7 @@ def checksums(files):
 def source_files():
     files = {}
     for name in (ROOT / 'release-files.txt').read_text().splitlines():
-        p = ROOT / name
+        p = ROOT / (README if name == 'README.md' else name)
         if not name or name in files or p.resolve() != p or not p.is_relative_to(ROOT) or not p.is_file():
             raise ValueError(f'Unsafe, missing or duplicate source entry {name!r}')
         if ('..' in p.parts or set(Path(name).parts) & {'runs','evidence','dist','build','.tools','.git','.synapse','__pycache__'}
@@ -38,11 +39,15 @@ def source_files():
             raise ValueError(f'Unexpected asset {name}')
         data = p.read_bytes()
         data.decode('utf-8')
+        if name == 'README.md' and not data.startswith(b'# Synapse\n'):
+            raise ValueError('Expected the Synapse public README')
         if re.search(rb'/(?:mnt/[a-z]|home)/[a-zA-Z0-9._-]+/', data) or b'BEGIN ' + b'PRIVATE KEY' in data:
             raise ValueError(f'Local content in {name}')
         if name.endswith(('.cmd','.ps1')):
             data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
         files[name] = data
+    if 'README.md' not in files or 'README.public.md' in files:
+        raise ValueError('Export the public README only as README.md')
     return files
 
 

@@ -6,9 +6,18 @@ A native Transformer engine written in **[Blood](https://blood-lang.org/) and CU
 
 Created by [Dario Visaggio](https://github.com/Desarius) at [Desarius Games S.r.l.](https://desarius.games/) · [Apache 2.0](LICENSE) · [Cite Synapse](CITATION.cff)
 
-**About 2× the training throughput of PyTorch with Hugging Face Transformers + PEFT** on Qwen2.5-Coder 0.5B LoRA. On one RTX 5090, Synapse processed **109.1% more training tokens per second** in the first series and **99.6% more** after a clean rebuild.
+**Synapse took about half the time to run 20 LoRA training steps on one RTX 5090.** PyTorch was faster on the CPU.
 
-On Qwen2.5-Coder 7B, Synapse generated **35.5% and 66.2% more tokens per second** for short replies. These GPU tests used FP32 compute and eager PyTorch. The 7B reference slowed down in the second series. PyTorch won both CPU comparisons. [See the measurements](RESULTS.md) · [Reproduce them](BENCHMARKS.md)
+| Same work, lower time wins | PyTorch | Synapse | Time with Synapse |
+| --- | ---: | ---: | ---: |
+| GPU · Qwen 0.5B LoRA, 20 training steps | 2.26 s | **1.09 s** | **52% less** |
+| GPU · Qwen 7B, 24 replies of 16 tokens | 23.42 s | **17.28 s** | **26% less** |
+| CPU · Tiny GPT, 20 steps vs eager | **44.4 ms** | 57.0 ms | 28% more |
+| CPU · Tiny GPT, 20 steps vs `torch.compile` | **39.9 ms** | 57.0 ms | 43% more |
+
+Median total time for each engine across three runs, after warmup and model loading. GPU tests used Qwen2.5-Coder with FP32 compute against PyTorch eager with Hugging Face Transformers + PEFT. Both engines generated identical replies. CPU tests used one thread.
+
+After a clean rebuild, the same LoRA steps took **2.02 s with PyTorch and 1.05 s with Synapse**. [Both series and limitations](RESULTS.md) · [Reproduce the tests](BENCHMARKS.md)
 
 ## Try Synapse [0.1.0-alpha.2](https://github.com/Desarius-Games/Synapse/releases/tag/v0.1.0-alpha.2)
 
@@ -50,9 +59,11 @@ The largest configuration tested so far is QLoRA on Qwen2.5-Coder-7B-Instruct at
 
 ## Synapse vs PyTorch
 
+For 0.5B LoRA, Synapse processed **109.1% more training tokens per second** in the first series and **99.6% more** after a clean rebuild. For 7B generation, the gains were **35.5% and 66.2%**. The second 7B gap grew mostly because the reference slowed down.
+
 ![Synapse throughput relative to PyTorch. Synapse led on GPU for LoRA training and short generation. PyTorch led on single-threaded CPU training.](bench/results/comparison.svg)
 
-Each result is the median of three paired throughput ratios. The two series ran on the same machine and passed the numerical checks. Values above 1× favor Synapse. Timings exclude model loading.
+The chart compares **tokens per second** within each pair of runs, then takes the median of three ratios. Higher is better. The table at the top compares **elapsed time** using each engine's median. Both series ran on the same machine and passed the numerical checks.
 
 - **0.5B LoRA training.** Synapse reached 248 and 256 supervised tokens/s across the two series. PyTorch with Transformers and PEFT reached 120 and 133. Each step included backpropagation, the optimizer update and GPU synchronization.
 - **7B generation.** Both engines used NF4 weights, FP32 compute and a KV cache. They returned identical tokens on eight prompts with 16-token replies. Synapse stayed near 22–23 tokens/s while the PyTorch reference fell from 16.40 to 13.67.
