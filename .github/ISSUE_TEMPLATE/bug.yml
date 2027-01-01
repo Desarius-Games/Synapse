@@ -1,0 +1,38 @@
+name: Report a bug
+description: Report a problem with a build, demo, checkpoint or runtime.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Omit private prompts, credentials, weights, checkpoints and raw logs.
+        For a vulnerability, follow [SECURITY.md](https://github.com/Desarius-Games/Synapse/blob/main/SECURITY.md).
+        For a timing comparison, use [the benchmark form](https://github.com/Desarius-Games/Synapse/issues/new?template=measurement.yml).
+  - type: input
+    id: version
+    attributes:
+      label: Synapse release or commit
+      description: Include the archive name or source revision if you know it.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, CPU, build tools and, if relevant, GPU, VRAM, driver and CUDA versions.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Give the smallest set of commands or steps using public examples or synthetic data.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Include the first failing step and a short sanitized error message if available.
+    validations:
+      required: true

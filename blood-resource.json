@@ -1,0 +1,89 @@
+{
+  "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.2.0.schema.json",
+  "specVersion": "1.2.0",
+  "name": "Synapse",
+  "version": "0.1.0-alpha.2",
+  "kind": "package",
+  "summary": "Synapse is a native Transformer engine in Blood and CUDA for training, checkpoint recovery and text generation, with LoRA and QLoRA examples.",
+  "url": "https://github.com/Desarius-Games/Synapse",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Desarius-Games/Synapse"
+  },
+  "documentation": "https://github.com/Desarius-Games/Synapse/blob/main/README.md",
+  "license": "Apache-2.0",
+  "maturity": "alpha",
+  "platforms": ["linux", "windows"],
+  "topics": ["transformers", "machine-learning", "cuda", "lora", "qlora", "inference", "benchmarking"],
+  "maintainers": [
+    { "github": "Desarius", "name": "Dario Visaggio" }
+  ],
+  "blood": {
+    "testedVersions": ["0.0.28"],
+    "notes": "The project pins the pre-alpha Blood compiler. The CPU examples target Linux and Windows x64. The CUDA example targets Linux sm_120 on one GPU per process."
+  },
+  "packages": [
+    {
+      "path": ".",
+      "releaseTag": "v{version}",
+      "access": [
+        { "kind": "Net", "reason": "Included in the default host profile. The CPU demo runs offline. A separate setup script downloads the compiler." },
+        { "kind": "Process", "reason": "The CLI reads command-line arguments. The demo script starts each training and recovery process." },
+        { "kind": "Fs", "reason": "The CPU CLI saves and reloads training batches, model state and checkpoint manifests." },
+        { "kind": "Env", "reason": "Included in the default host profile. The CPU example receives its settings through command-line arguments." },
+        { "kind": "Db", "reason": "Included in the default host profile. The CPU CLI uses local files and needs no database." },
+        { "kind": "Stdio", "reason": "The CPU CLI prints training metrics, generated text and diagnostics." },
+        { "kind": "Tty", "reason": "Included in the default host profile. The CPU demo works with redirected output." },
+        { "kind": "Scheduler", "reason": "Included in the default host profile. The CPU loop runs its updates sequentially." },
+        { "kind": "Clock", "reason": "The training loop uses std.perf.now_ns to record elapsed time for each update." },
+        { "kind": "Random", "reason": "Included in the default host profile. The model initializes its own random state from a reproducible seed." }
+      ]
+    },
+    {
+      "path": "cuda",
+      "releaseTag": "v{version}",
+      "access": [
+        { "kind": "Net", "reason": "Included in the default host profile. The CUDA session uses local files. Model downloads require a separate preparation command." },
+        { "kind": "Process", "reason": "The session reads command-line arguments. The shell scripts launch the preparation and demo processes." },
+        { "kind": "Fs", "reason": "The CUDA executable reads local model and tokenizer files and saves training state and adapters." },
+        { "kind": "Env", "reason": "SYNAPSE_HOME selects the model directory. The native CUDA code also reads SYNAPSE_ARENA_MIB for the memory arena." },
+        { "kind": "Db", "reason": "Included in the default host profile. The CUDA session stores state in local files and needs no database." },
+        { "kind": "Stdio", "reason": "The CUDA session reads independent prompts and returns generated text and metrics." },
+        { "kind": "Tty", "reason": "Included in the default host profile. The session accepts prompts on standard input, including a pipe." },
+        { "kind": "Scheduler", "reason": "Included in the default host profile. The training loop submits GPU work through the native CUDA interface." },
+        { "kind": "Clock", "reason": "The CUDA path uses std.perf.now_ns to time loading and training steps." },
+        { "kind": "Random", "reason": "Included in the default host profile. The model initializes its own random state from a reproducible seed." }
+      ]
+    }
+  ],
+  "usage": {
+    "summary": "Run the offline checkpoint demo from an extracted release. For a source build, run the setup and CPU demo commands in order on Ubuntu with Bash, curl, tar and Clang 18.",
+    "commands": [
+      { "label": "Download and verify the pinned Blood compiler", "command": "bash scripts/bootstrap.sh" },
+      { "label": "Train, restart and generate on the CPU", "command": "bash scripts/demo.sh cpu" },
+      { "label": "Check recorded measurements with Python 3.12", "command": "python3 bench/results.py" }
+    ]
+  },
+  "safety": {
+    "notes": [
+      "Synapse is experimental. Both packages use the default Blood host capabilities. The listed uses describe the CLI and do not limit native code.",
+      "Checkpoints can contain recoverable input data. Use trusted model files and keep prompts and checkpoints private.",
+      "Inspect generated code before running it. Blood's SHA-256 implementation is unaudited."
+    ]
+  },
+  "screenshots": [
+    {
+      "url": "https://raw.githubusercontent.com/Desarius-Games/Synapse/main/bench/results/comparison.svg",
+      "alt": "Relative throughput in two series of CPU training, GPU LoRA training and GPU generation tests.",
+      "caption": "Short, self-reported comparisons on a Core Ultra 9 285K and a single RTX 5090."
+    }
+  ],
+  "links": [
+    { "label": "Release and offline demos", "kind": "release", "url": "https://github.com/Desarius-Games/Synapse/releases/tag/v0.1.0-alpha.2" },
+    { "label": "Architecture", "kind": "documentation", "url": "https://github.com/Desarius-Games/Synapse/blob/main/ARCHITECTURE.md" },
+    { "label": "Research questions", "kind": "documentation", "url": "https://github.com/Desarius-Games/Synapse/blob/main/RESEARCH.md" },
+    { "label": "Measured results", "kind": "documentation", "url": "https://github.com/Desarius-Games/Synapse/blob/main/RESULTS.md" },
+    { "label": "Reproduction protocol", "kind": "documentation", "url": "https://github.com/Desarius-Games/Synapse/blob/main/BENCHMARKS.md" },
+    { "label": "Italian guide", "kind": "documentation", "url": "https://github.com/Desarius-Games/Synapse/blob/main/README.it.md" }
+  ]
+}

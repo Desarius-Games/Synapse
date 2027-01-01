@@ -1,10 +1,10 @@
 # Synapse
 
-[![Built with Blood](assets/built-with-blood.svg)](https://github.com/anomalyco/blood)
+[![Built with Blood](assets/built-with-blood.svg)](https://github.com/anomalyco/blood) · [Italiano](README.it.md) · [Research](RESEARCH.md) · [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 A native Transformer engine written in **[Blood](https://blood-lang.org/) and CUDA**. Train a model, restart from a checkpoint and generate text without a Python runtime.
 
-Created by [Dario Visaggio](https://github.com/Desarius) at [Desarius Games S.r.l.](https://desarius.games/) · [Apache 2.0](LICENSE) · [Cite Synapse](CITATION.cff)
+Created by [Dario Visaggio](https://github.com/Desarius) at [Desarius Games S.r.l.](https://desarius.games/) in Italy · [Apache 2.0](LICENSE) · [Cite Synapse](CITATION.md)
 
 **Synapse took about half the time to run 20 LoRA training steps on one RTX 5090.** PyTorch was faster on the CPU.
 
@@ -25,7 +25,7 @@ After a clean rebuild, the same LoRA steps took **2.02 s with PyTorch and 1.05 s
 | --- | --- | --- |
 | Double-click `demo.cmd` | Run `./demo.sh` | Run `bash scripts/demo.sh cuda` |
 
-All three demos run offline without external weights. [Requirements](RELEASE.md) · [SHA-256 checksums](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.2/SHA256SUMS)
+All three demos run offline without external weights. [Requirements](RELEASE.md) · [Changelog](CHANGELOG.md) · [SHA-256 checksums](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.2/SHA256SUMS)
 
 Extract the entire archive into a writable directory and run the command above. Both CPU examples target x86-64-v3.
 
@@ -102,6 +102,8 @@ Our GPU time is limited to short trials on a single RTX 5090. Longer runs and in
 
 [Share a result or a failed run](https://github.com/Desarius-Games/Synapse/issues/new?template=measurement.yml). Please include hardware, software versions and all pairs. Keep private prompts, credentials, weights and raw logs off the issue tracker.
 
+For other changes, [report a bug](https://github.com/Desarius-Games/Synapse/issues/new?template=bug.yml) or follow the [contribution guide](CONTRIBUTING.md). Please read the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Build and test
 
 After bootstrapping Blood, use the commands below from the project root. The CPU regression suite requires GCC and Bubblewrap with user namespaces enabled.
@@ -125,6 +127,8 @@ For native Windows builds use a Visual Studio x64 development environment, Windo
 ## Data, licensing and citation
 
 Please [report security issues privately](SECURITY.md). The security guide explains what native code can access and how to handle checkpoints.
+
+The [Blood resource manifest](blood-resource.json) describes the CPU and CUDA packages, the compiler version we tested and the permissions available to each program.
 
 The included fixtures are small original examples. Checkpoints include reversible token data. Keep runs, prompts and model files private. Model weights and adapters are excluded from the releases. Consult the license in the downloaded model directory for its terms.
 
