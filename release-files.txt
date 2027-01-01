@@ -11,6 +11,7 @@ NOTICE
 README.md
 RELEASE.md
 RESULTS.md
+SECURITY.md
 VERSION
 assets/built-with-blood.svg
 bench/adapters/qwen05.py

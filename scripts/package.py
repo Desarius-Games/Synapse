@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 README = 'README.public.md' if (ROOT / 'README.public.md').is_file() else 'README.md'
 VERSION = (ROOT / 'VERSION').read_text().strip()
 NAME = 'Synapse-' + VERSION
-NOTICES = ['LICENSE', 'NOTICE', 'VERSION', 'CITATION.cff', 'RELEASE.md',
+NOTICES = ['LICENSE', 'NOTICE', 'VERSION', 'CITATION.cff', 'RELEASE.md', 'SECURITY.md',
            'licenses/blood/LICENSE', 'licenses/blood/THIRD-PARTY-NOTICES.md', 'licenses/blood/UNICODE-LICENSE.txt']
 
 

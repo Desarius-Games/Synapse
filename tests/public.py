@@ -15,6 +15,12 @@ spec.loader.exec_module(results)
 
 
 class PublicTests(unittest.TestCase):
+    def test_package_versions(self):
+        version = (ROOT / 'VERSION').read_text().strip()
+        for manifest in ('package.blood', 'cuda/package.blood'):
+            declared = re.findall(r'^\s*version:\s*"([^"]+)"', (ROOT / manifest).read_text(), re.M)
+            self.assertEqual(declared, [version], manifest)
+
     def test_links_and_identity(self):
         for name in (README,'BENCHMARKS.md','RELEASE.md','RESULTS.md'):
             text = (ROOT / name).read_text()

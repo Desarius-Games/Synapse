@@ -63,6 +63,11 @@ def main():
             check(folder)
             for rel in ('LICENSE','NOTICE','CITATION.cff','VERSION','licenses/blood/LICENSE'):
                 require((folder / rel).read_bytes() == (ROOT / rel).read_bytes(), rel)
+        # Already published alpha archives predate the disclosure policy.
+        if (targets['source'] / 'SECURITY.md').is_file():
+            for folder in targets.values():
+                require((folder / 'SECURITY.md').read_bytes() == (ROOT / 'SECURITY.md').read_bytes(),
+                        f'Missing or inconsistent security policy in {folder}')
         run(targets['source'], 'python3', '-B', 'tests/public.py')
         run(targets['source'], 'python3', '-B', 'bench/results.py')
         demo(targets['linux-x64'], './demo.sh')

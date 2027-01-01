@@ -3,11 +3,27 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  scan:
+    name: Blood scan
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashgraph-online/blood-scanner@6f880f514172ffc21c5c8cc2c83796ac50f5627b # action-v0.20.1
+        with:
+          plugin_dir: .
+          fail_on_severity: high
+          listing_link: 'false'
   public:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: python3 tests/public.py
       - run: python3 bench/results.py
       - run: python3 bench/plot.py --check

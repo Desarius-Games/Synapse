@@ -1,5 +1,6 @@
 Package {
     name: "synapse"
+    version: "0.1.0-alpha.2"
     src: "src"
     entry: "synapse.main"
     toolchain: "0.0.28"

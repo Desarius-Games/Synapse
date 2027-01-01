@@ -124,6 +124,8 @@ For native Windows builds use a Visual Studio x64 development environment, Windo
 
 ## Data, licensing and citation
 
+Please [report security issues privately](SECURITY.md). The security guide explains what native code can access and how to handle checkpoints.
+
 The included fixtures are small original examples. Checkpoints include reversible token data. Keep runs, prompts and model files private. Model weights and adapters are excluded from the releases. Consult the license in the downloaded model directory for its terms.
 
 Copyright 2026–2027 Desarius Games S.r.l. Synapse is distributed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [Blood third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md). If you publish results, please cite [Dario Visaggio, Synapse](CITATION.cff) and include the version, workload, hardware and precision.
