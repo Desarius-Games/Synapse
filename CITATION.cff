@@ -1,14 +1,14 @@
 cff-version: 1.2.0
-message: "If you use Desarius.Synapse in research or a benchmark, please cite this software and include the version and workload."
+message: "If you use Synapse in research or a benchmark, please cite this software and include the version and workload."
 type: software
-title: Desarius.Synapse
+title: Synapse
 repository-code: "https://github.com/Desarius-Games/Synapse"
 authors:
   - given-names: Dario
     family-names: Visaggio
     affiliation: Desarius Games S.r.l.
     website: https://github.com/Desarius
-version: 0.1.0-alpha.1
+version: 0.1.0-alpha.2
 license: Apache-2.0
 abstract: "A native Blood and CUDA engine for training, resuming and running autoregressive Transformers."
 keywords:

@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="492" viewBox="0 0 1160 492" role="img" aria-labelledby="title description">
-<title id="title">Synapse throughput relative to the reference</title>
+<title id="title">Synapse throughput relative to PyTorch</title>
 <desc id="description">The two CPU tests favor PyTorch. The two short GPU tests favor Synapse. Each point is the median of three paired runs.</desc>
 <rect width="1160" height="492" rx="20" fill="#102535"/>
 <g font-family="Inter,Segoe UI,DejaVu Sans,sans-serif" fill="#f3f8fb">
-<text x="34" y="46" font-weight="700" font-size="29">Throughput relative to the reference</text>
-<text x="34" y="78" fill="#c6d9e3" font-size="18">Median of three process pairs per series. Above 1× favors Synapse.</text>
+<text x="34" y="46" font-weight="700" font-size="29">Synapse vs PyTorch · tokens per second</text>
+<text x="34" y="78" fill="#c6d9e3" font-size="18">1× = PyTorch throughput. Above 1× favors Synapse. Median of three paired ratios per series.</text>
 <g font-size="16" fill="#ccdee6" font-weight="600">
 <text x="34" y="123">Workload</text>
 <circle cx="866" cy="117" r="6" stroke="#fcd48d" stroke-width="3" fill="#102535"/>
@@ -17,41 +17,41 @@
 <path d="M643.0 141V428" stroke="#345267" stroke-width="1.5"/><text x="643.0" y="123" fill="#d2e0eb" text-anchor="middle" font-size="16">1.5×</text>
 <path d="M750 141V428" stroke="#345267" stroke-width="1.5"/><text x="750" y="123" fill="#d2e0eb" text-anchor="middle" font-size="16">2×</text>
 <path d="M32 140H1128" stroke="#2d475b"/>
-<text x="34" y="174" font-size="21" font-weight="600">Tiny GPT</text>
-<text x="34" y="197" font-size="16" fill="#b9cddd">CPU · PyTorch eager</text>
+<text x="34" y="174" font-size="21" font-weight="600">0.5B LoRA training</text>
+<text x="34" y="197" font-size="16" fill="#b9cddd">GPU · Transformers + PEFT</text>
 <path d="M322 176H810" stroke="#345267" stroke-width="2"/>
-<path d="M487.208 170 L494.056 182" stroke="#cbdae5" stroke-width="2"/>
-<circle cx="487.208" cy="170" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
-<path d="M494.056 173l9 9-9 9-9-9Z" fill="#4ae0c0"/>
-<text x="906" y="183" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">0.772×</text>
-<text x="1053" y="183" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">0.804×</text>
+<path d="M769.474 170 L749.144 182" stroke="#cbdae5" stroke-width="2"/>
+<circle cx="769.474" cy="170" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
+<path d="M749.144 173l9 9-9 9-9-9Z" fill="#4ae0c0"/>
+<text x="906" y="183" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">2.091×</text>
+<text x="1053" y="183" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">1.996×</text>
 <path d="M32 212H1128" stroke="#2d475b"/>
-<text x="34" y="246" font-size="21" font-weight="600">Tiny GPT</text>
-<text x="34" y="269" font-size="16" fill="#b9cddd">CPU · torch.compile</text>
+<text x="34" y="246" font-size="21" font-weight="600">7B generation</text>
+<text x="34" y="269" font-size="16" fill="#b9cddd">GPU · Transformers + PEFT</text>
 <path d="M322 248H810" stroke="#345267" stroke-width="2"/>
-<path d="M469.874 242 L456.606 254" stroke="#cbdae5" stroke-width="2"/>
-<circle cx="469.874" cy="242" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
-<path d="M456.606 245l9 9-9 9-9-9Z" fill="#4ae0c0"/>
-<text x="906" y="255" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">0.691×</text>
-<text x="1053" y="255" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">0.629×</text>
+<path d="M611.970 242 L677.668 254" stroke="#cbdae5" stroke-width="2"/>
+<circle cx="611.970" cy="242" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
+<path d="M677.668 245l9 9-9 9-9-9Z" fill="#4ae0c0"/>
+<text x="906" y="255" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">1.355×</text>
+<text x="1053" y="255" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">1.662×</text>
 <path d="M32 284H1128" stroke="#2d475b"/>
-<text x="34" y="318" font-size="21" font-weight="600">0.5B LoRA</text>
-<text x="34" y="341" font-size="16" fill="#b9cddd">GPU · Transformers + PEFT</text>
+<text x="34" y="318" font-size="21" font-weight="600">Tiny GPT</text>
+<text x="34" y="341" font-size="16" fill="#b9cddd">CPU · PyTorch eager</text>
 <path d="M322 320H810" stroke="#345267" stroke-width="2"/>
-<path d="M769.474 314 L749.144 326" stroke="#cbdae5" stroke-width="2"/>
-<circle cx="769.474" cy="314" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
-<path d="M749.144 317l9 9-9 9-9-9Z" fill="#4ae0c0"/>
-<text x="906" y="327" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">2.091×</text>
-<text x="1053" y="327" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">1.996×</text>
+<path d="M487.208 314 L494.056 326" stroke="#cbdae5" stroke-width="2"/>
+<circle cx="487.208" cy="314" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
+<path d="M494.056 317l9 9-9 9-9-9Z" fill="#4ae0c0"/>
+<text x="906" y="327" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">0.772×</text>
+<text x="1053" y="327" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">0.804×</text>
 <path d="M32 356H1128" stroke="#2d475b"/>
-<text x="34" y="390" font-size="21" font-weight="600">7B generation</text>
-<text x="34" y="413" font-size="16" fill="#b9cddd">GPU · Transformers + PEFT</text>
+<text x="34" y="390" font-size="21" font-weight="600">Tiny GPT</text>
+<text x="34" y="413" font-size="16" fill="#b9cddd">CPU · torch.compile</text>
 <path d="M322 392H810" stroke="#345267" stroke-width="2"/>
-<path d="M611.970 386 L677.668 398" stroke="#cbdae5" stroke-width="2"/>
-<circle cx="611.970" cy="386" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
-<path d="M677.668 389l9 9-9 9-9-9Z" fill="#4ae0c0"/>
-<text x="906" y="399" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">1.355×</text>
-<text x="1053" y="399" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">1.662×</text>
+<path d="M469.874 386 L456.606 398" stroke="#cbdae5" stroke-width="2"/>
+<circle cx="469.874" cy="386" r="7" stroke-width="3" fill="#102535" stroke="#fcd48d"/>
+<path d="M456.606 389l9 9-9 9-9-9Z" fill="#4ae0c0"/>
+<text x="906" y="399" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">0.691×</text>
+<text x="1053" y="399" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">0.629×</text>
 <path d="M32 428H1128" stroke="#345267"/>
-<text x="34" y="465" font-size="16" fill="#b9cddd">Dario Visaggio · Desarius.Synapse</text>
+<text x="34" y="465" font-size="16" fill="#b9cddd">Dario Visaggio · Synapse</text>
 <text x="1127" y="465" font-size="16" fill="#b9cddd" text-anchor="end">Core Ultra 9 285K · RTX 5090 · single machine · short runs</text></g></svg>

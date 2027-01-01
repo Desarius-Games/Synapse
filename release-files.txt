@@ -12,6 +12,7 @@ README.md
 RELEASE.md
 RESULTS.md
 VERSION
+assets/built-with-blood.svg
 bench/adapters/qwen05.py
 bench/adapters/reference.py
 bench/adapters/time_qwen05.py

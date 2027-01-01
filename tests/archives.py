@@ -50,7 +50,7 @@ def main():
         path = Path(d)
         targets = {}
         for target in ('source', 'linux-x64', 'cuda-sm120', 'windows-x64'):
-            name = 'Desarius.Synapse-' + VERSION + '-' + target
+            name = 'Synapse-' + VERSION + '-' + target
             if target == 'windows-x64':
                 with zipfile.ZipFile(args.assets / (name+'.zip')) as z:
                     require(all(p.startswith(name + '/') and '..' not in Path(p).parts for p in z.namelist()), 'unexpected ZIP path')

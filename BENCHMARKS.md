@@ -1,8 +1,8 @@
 # Reproducing the Synapse benchmarks
 
-Dario Visaggio · Desarius Games S.r.l. · [Software citation](CITATION.cff) · 0.1.0-alpha.1
+Dario Visaggio · Desarius Games S.r.l. · [Software citation](CITATION.cff) · 0.1.0-alpha.2
 
-These are short, single-machine experiments on Ubuntu 24.04 under WSL2, an Intel Core Ultra 9 285K and a GeForce RTX 5090. The second series starts from a separate build and regenerated examples using verified local model files on the same machine. Both series are exploratory.
+These are short, single-machine experiments on Ubuntu 24.04 under WSL2, an Intel Core Ultra 9 285K and a GeForce RTX 5090. The second series starts from a separate build and regenerated examples using verified local model files on the same machine. Both series are exploratory. Alpha 2 carries forward the alpha 1 measurements and engine binaries.
 
 ## Inspect the data without a GPU
 
@@ -12,8 +12,8 @@ Run `python3 bench/results.py` from the root with Python 3.12. It uses only the 
 | --- | ---: | ---: | --- |
 | [B03](bench/workloads/B03.json) · PyTorch eager | 0.772× | 0.804× | One-thread Tiny GPT training |
 | B03 · torch.compile | 0.691× | 0.629× | Same CPU training after compilation |
-| [B06](bench/workloads/B06.json) · Transformers + PEFT | 2.091× | 1.996× | 0.5B LoRA synchronized updates |
-| [B11 short](bench/workloads/B11.json) · Transformers + PEFT | 1.355× | 1.662× | 7B generation, one request at a time |
+| [B06](bench/workloads/B06.json) · PyTorch eager with Transformers + PEFT | 2.091× | 1.996× | 0.5B LoRA synchronized updates |
+| [B11 short](bench/workloads/B11.json) · PyTorch eager with Transformers + PEFT | 1.355× | 1.662× | 7B generation, one request at a time |
 
 The ratio is Synapse throughput divided by reference throughput. Values above 1 favor Synapse. Each row uses the median **of three paired process ratios**. A ratio of 1.355× means 35.5% higher throughput or about 26.2% less time for equal work. Dividing the two independently reported medians can give a different value. Each pair starts fresh processes and alternates the order. Repeated steps within one process are correlated.
 

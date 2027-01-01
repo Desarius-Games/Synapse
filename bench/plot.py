@@ -6,10 +6,10 @@ import results
 
 base = Path(__file__).parent / 'results'
 rows = [
+    ('B06', 'hf-peft', '0.5B LoRA training', 'GPU · Transformers + PEFT'),
+    ('B11', 'hf', '7B generation', 'GPU · Transformers + PEFT'),
     ('B03', 'torch-eager', 'Tiny GPT', 'CPU · PyTorch eager'),
     ('B03', 'torch-compile', 'Tiny GPT', 'CPU · torch.compile'),
-    ('B06', 'hf-peft', '0.5B LoRA', 'GPU · Transformers + PEFT'),
-    ('B11', 'hf', '7B generation', 'GPU · Transformers + PEFT'),
 ]
 def load(folder):
     data = {}
@@ -25,12 +25,12 @@ def chart():
     def pos(ratio):
         return 322+ratio*214
     parts = ['''<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="492" viewBox="0 0 1160 492" role="img" aria-labelledby="title description">
-<title id="title">Synapse throughput relative to the reference</title>
+<title id="title">Synapse throughput relative to PyTorch</title>
 <desc id="description">The two CPU tests favor PyTorch. The two short GPU tests favor Synapse. Each point is the median of three paired runs.</desc>
 <rect width="1160" height="492" rx="20" fill="#102535"/>
 <g font-family="Inter,Segoe UI,DejaVu Sans,sans-serif" fill="#f3f8fb">
-<text x="34" y="46" font-weight="700" font-size="29">Throughput relative to the reference</text>
-<text x="34" y="78" fill="#c6d9e3" font-size="18">Median of three process pairs per series. Above 1× favors Synapse.</text>
+<text x="34" y="46" font-weight="700" font-size="29">Synapse vs PyTorch · tokens per second</text>
+<text x="34" y="78" fill="#c6d9e3" font-size="18">1× = PyTorch throughput. Above 1× favors Synapse. Median of three paired ratios per series.</text>
 <g font-size="16" fill="#ccdee6" font-weight="600">
 <text x="34" y="123">Workload</text>
 <circle cx="866" cy="117" r="6" stroke="#fcd48d" stroke-width="3" fill="#102535"/>
@@ -55,7 +55,7 @@ def chart():
 <text x="906" y="{y+7}" font-size="22" font-weight="600" text-anchor="middle" fill="#fcd48d">{a:.3f}×</text>
 <text x="1053" y="{y+7}" font-size="22" font-weight="600" text-anchor="middle" fill="#4ae0c0">{b:.3f}×</text>''')
     parts.append('''<path d="M32 428H1128" stroke="#345267"/>
-<text x="34" y="465" font-size="16" fill="#b9cddd">Dario Visaggio · Desarius.Synapse</text>
+<text x="34" y="465" font-size="16" fill="#b9cddd">Dario Visaggio · Synapse</text>
 <text x="1127" y="465" font-size="16" fill="#b9cddd" text-anchor="end">Core Ultra 9 285K · RTX 5090 · single machine · short runs</text></g></svg>''')
     return '\n'.join(parts)+'\n'
 

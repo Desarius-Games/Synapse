@@ -25,6 +25,27 @@ class PublicTests(unittest.TestCase):
         self.assertIn('Desarius Games S.r.l.', (ROOT / 'NOTICE').read_text())
         self.assertIn('version: ' + (ROOT / 'VERSION').read_text().strip(), (ROOT / 'CITATION.cff').read_text())
 
+    def test_readme_downloads(self):
+        version = (ROOT / 'VERSION').read_text().strip()
+        readme = (ROOT / 'README.md').read_text()
+        self.assertEqual(readme.splitlines()[0], '# Synapse')
+        self.assertIn('title: Synapse', (ROOT / 'CITATION.cff').read_text().splitlines())
+        self.assertEqual((ROOT / 'NOTICE').read_text().splitlines()[0], 'Synapse')
+        base = f'https://github.com/Desarius-Games/Synapse/releases/download/v{version}/'
+        for suffix in ('windows-x64.zip', 'linux-x64.tar.gz', 'cuda-sm120.tar.gz'):
+            self.assertIn(f'({base}Synapse-{version}-{suffix})', readme)
+        self.assertIn(f'({base}SHA256SUMS)', readme)
+
+    def test_readme_gpu_percentages(self):
+        intro = (ROOT / 'README.md').read_text().split('\n## ', 1)[0]
+        folders = (ROOT / 'bench/results', ROOT / 'bench/results/reproduction')
+        expected = []
+        for workload, reference in [('B06', 'hf-peft'), ('B11', 'hf')]:
+            for folder in folders:
+                ratio = results.read(folder / (workload + '.json'))['ratios'][reference]
+                expected.append(f'{(ratio - 1) * 100:.1f}%')
+        self.assertEqual(re.findall(r'\d+(?:\.\d+)?%', intro), expected)
+
     def test_bad_samples(self):
         data = results.read(ROOT / 'bench/results/B11.json')
         for field,value in [('parity', False), ('ns', [0]*24), ('tokens', [15]*24), ('responses', ['abc']*24)]:

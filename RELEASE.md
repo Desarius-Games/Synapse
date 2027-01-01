@@ -1,8 +1,10 @@
-# Desarius.Synapse 0.1.0-alpha.1
+# Synapse 0.1.0-alpha.2
 
 Created by [Dario Visaggio](https://github.com/Desarius) at Desarius Games S.r.l.
 
-This experimental release runs small CPU training and restart examples offline. The CUDA build also supports Qwen2.5-Coder 0.5B LoRA and QLoRA, 7B QLoRA and text generation with a KV cache. The GPU tests used a single RTX 5090 under Ubuntu 24.04 on WSL2. Other architectures and multi-GPU execution are unverified.
+This experimental release runs small CPU training and restart examples offline. The CUDA build also supports Qwen2.5-Coder 0.5B LoRA and QLoRA, 7B QLoRA and text generation with a KV cache. The GPU tests used a single RTX 5090 under Ubuntu 24.04 on WSL2. Synapse uses one GPU per process. Distributed training is future work.
+
+Alpha 2 updates the documentation, citation and archive names. The engine binaries and benchmark samples are unchanged from alpha 1.
 
 ## Pick an archive
 

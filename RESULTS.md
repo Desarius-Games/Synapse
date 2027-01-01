@@ -1,6 +1,6 @@
 # What changed inside Synapse?
 
-Dario Visaggio · Desarius Games S.r.l. · [0.1.0-alpha.1](CITATION.cff) · 1 January 2027
+Dario Visaggio · Desarius Games S.r.l. · [0.1.0-alpha.2](CITATION.cff) · 1 January 2027
 
 Two questions matter for a native Transformer engine. Does a specific optimization help on the same inputs? How does the resulting engine compare with a widely used implementation? We ran both kinds of tests on a Core Ultra 9 285K and one RTX 5090 under Ubuntu 24.04 on WSL2. A second series used rebuilt binaries and freshly generated example checkpoints on the same machine.
 
@@ -29,7 +29,7 @@ The 7B test uses a synthetic repetitive fixture at context 4,096 and rank 16. Th
 
 [Original observations](bench/results/modes.json) · [Rebuild observations](bench/results/reproduction/modes.json) · [Long-prompt timings](bench/results/prefill.json)
 
-## Against PyTorch and Transformers
+## Synapse vs PyTorch
 
 ![Paired throughput relative to the reference. Both CPU comparisons favor PyTorch. The two GPU comparisons favor Synapse for these specific profiles.](bench/results/comparison.svg)
 
@@ -37,8 +37,8 @@ The 7B test uses a synthetic repetitive fixture at context 4,096 and rank 16. Th
 | --- | ---: | ---: |
 | Tiny GPT, PyTorch eager, supervised tokens/s | 14,304 → 14,012 | 18,350 → 17,118 |
 | Tiny GPT, torch.compile, supervised tokens/s | 14,304 → 14,012 | 20,417 → 22,279 |
-| 0.5B LoRA, Transformers + PEFT, supervised tokens/s | 248.47 → 256.01 | 119.53 → 133.43 |
-| 7B generation, Transformers + PEFT, generated tokens/s | 22.22 → 22.73 | 16.40 → 13.67 |
+| 0.5B LoRA, PyTorch with Transformers + PEFT, supervised tokens/s | 248.47 → 256.01 | 119.53 → 133.43 |
+| 7B generation, PyTorch with Transformers + PEFT, generated tokens/s | 22.22 → 22.73 | 16.40 → 13.67 |
 
 Each plotted point is a median of three paired throughput ratios. The table shows medians per engine. CPU performance is a clear area for improvement, especially against torch.compile. The GPU results compare specific eager FP32 workloads. The larger ratio in the second 7B series came mostly from a slower reference. Neither series is a general ranking of inference servers or optimized training frameworks.
 

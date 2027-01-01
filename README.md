@@ -1,20 +1,22 @@
-# Desarius.Synapse
+# Synapse
 
-A native engine for training, resuming and running autoregressive Transformers, written in **Blood and CUDA**.
+[![Built with Blood](assets/built-with-blood.svg)](https://github.com/anomalyco/blood)
 
-Created by [Dario Visaggio](https://github.com/Desarius) at Desarius Games S.r.l. · [Apache 2.0](LICENSE) · [Cite this software](CITATION.cff)
+A native Transformer engine written in **[Blood](https://blood-lang.org/) and CUDA**. Train a model, restart from a checkpoint and generate text without a Python runtime.
 
-**[0.1.0-alpha.1](https://github.com/Desarius-Games/Synapse/releases/tag/v0.1.0-alpha.1)** · Experimental · [Results and trade-offs](RESULTS.md) · [Reproduce the benchmarks](BENCHMARKS.md)
+Created by [Dario Visaggio](https://github.com/Desarius) at [Desarius Games S.r.l.](https://desarius.games/) · [Apache 2.0](LICENSE) · [Cite Synapse](CITATION.cff)
 
-| [Download Windows x64](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.1/Desarius.Synapse-0.1.0-alpha.1-windows-x64.zip) | [Download Linux x64](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.1/Desarius.Synapse-0.1.0-alpha.1-linux-x64.tar.gz) | [Download CUDA sm_120](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.1/Desarius.Synapse-0.1.0-alpha.1-cuda-sm120.tar.gz) |
+**About 2× the training throughput of PyTorch with Hugging Face Transformers + PEFT** on Qwen2.5-Coder 0.5B LoRA. On one RTX 5090, Synapse processed **109.1% more training tokens per second** in the first series and **99.6% more** after a clean rebuild.
+
+On Qwen2.5-Coder 7B, Synapse generated **35.5% and 66.2% more tokens per second** for short replies. These GPU tests used FP32 compute and eager PyTorch. The 7B reference slowed down in the second series. PyTorch won both CPU comparisons. [See the measurements](RESULTS.md) · [Reproduce them](BENCHMARKS.md)
+
+## Try Synapse [0.1.0-alpha.2](https://github.com/Desarius-Games/Synapse/releases/tag/v0.1.0-alpha.2)
+
+| [Download Windows x64](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.2/Synapse-0.1.0-alpha.2-windows-x64.zip) | [Download Linux x64](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.2/Synapse-0.1.0-alpha.2-linux-x64.tar.gz) | [Download CUDA sm_120](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.2/Synapse-0.1.0-alpha.2-cuda-sm120.tar.gz) |
 | --- | --- | --- |
 | Double-click `demo.cmd` | Run `./demo.sh` | Run `bash scripts/demo.sh cuda` |
 
-All three demos run offline without external weights. [Requirements](RELEASE.md) · [SHA-256 checksums](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.1/SHA256SUMS)
-
-Synapse runs the forward pass, backpropagation, AdamW, checkpointing and generation in a native executable. The CPU example needs no external model. The largest configuration tested so far is QLoRA on Qwen2.5-Coder-7B-Instruct at a context of 4,096 on a single RTX 5090. That was a two-update capacity and restart check on synthetic data.
-
-## Try a checkpoint in five minutes
+All three demos run offline without external weights. [Requirements](RELEASE.md) · [SHA-256 checksums](https://github.com/Desarius-Games/Synapse/releases/download/v0.1.0-alpha.2/SHA256SUMS)
 
 Extract the entire archive into a writable directory and run the command above. Both CPU examples target x86-64-v3.
 
@@ -42,7 +44,29 @@ This is a memorization and restart test. Each invocation gets a fresh directory 
 | CUDA | Qwen2.5-Coder 0.5B | FP32 LoRA or NF4 QLoRA, PEFT adapter export |
 | CUDA | Qwen2.5-Coder 7B | NF4 QLoRA, optional BF16 projection multiplies, KV-cached generation |
 
-The runtime has no Python dependency. The optional NF4 conversion and comparisons against PyTorch use a separate Python environment. Model quality, larger models, multi-GPU scaling and production reliability remain open questions.
+The [Blood core](src) implements the model, forward pass, backpropagation, AdamW and checkpointing. The [GPU code in Blood](cuda/src) calls [CUDA kernels](kernels) through a native interface. The optional NF4 conversion and comparisons against PyTorch use a separate Python environment. [Blood is in pre-alpha](https://github.com/anomalyco/blood). Builds use the pinned 0.0.28 toolchain.
+
+The largest configuration tested so far is QLoRA on Qwen2.5-Coder-7B-Instruct at a context of 4,096 on a single RTX 5090. We checked two updates and a restart on synthetic data. Model quality and long-run stability remain open questions.
+
+## Synapse vs PyTorch
+
+![Synapse throughput relative to PyTorch. Synapse led on GPU for LoRA training and short generation. PyTorch led on single-threaded CPU training.](bench/results/comparison.svg)
+
+Each result is the median of three paired throughput ratios. The two series ran on the same machine and passed the numerical checks. Values above 1× favor Synapse. Timings exclude model loading.
+
+- **0.5B LoRA training.** Synapse reached 248 and 256 supervised tokens/s across the two series. PyTorch with Transformers and PEFT reached 120 and 133. Each step included backpropagation, the optimizer update and GPU synchronization.
+- **7B generation.** Both engines used NF4 weights, FP32 compute and a KV cache. They returned identical tokens on eight prompts with 16-token replies. Synapse stayed near 22–23 tokens/s while the PyTorch reference fell from 16.40 to 13.67.
+- **Tiny GPT on CPU.** On one thread Synapse delivered 63–69% of the throughput of `torch.compile`. Eager PyTorch also led.
+
+The GPU comparisons cover short runs with eager attention. Performance against optimized BF16 training stacks remains unverified. [Full protocol and precision settings](BENCHMARKS.md) · [First series](bench/results) · [Clean rebuild](bench/results/reproduction)
+
+To check the samples, checksums and paired ratios with Python 3.12 and no GPU, run
+
+```bash
+python3 bench/results.py
+```
+
+In separate tests **within Synapse**, KV caching raised 7B decode speed from 14.22 to 29.86 tokens/s and preserved all 199 generated tokens. Activation checkpointing cut the memory reserved by Synapse by 60.27% on the 0.5B QLoRA example. [Read about memory accounting and time to first token](RESULTS.md).
 
 ## Reproduce a Qwen demo
 
@@ -60,26 +84,6 @@ For either QLoRA profile **first run** `bash scripts/setup-reference.sh` with Py
 - The model cache defaults to `.synapse/`. Set `SYNAPSE_HOME` to an absolute directory to share the cache between checkouts. Running the preparation command without `--download` uses existing files only.
 - The first demo builds the session executable if needed and creates an example adapter from the included fixtures. Subsequent runs validate the cached checkpoint. Use `--interactive` for independent requests, `/base` and `/lora` to switch modes, and an empty line to exit. Demo contexts are 64 tokens for LoRA and 128 for QLoRA, including the prompt template.
 - On Windows, run GPU setup inside Ubuntu WSL2 and use `Demo.cmd 7b`, `Demo.cmd qlora` or `Demo.cmd lora` in the same source tree. The launchers display generated code without executing it.
-
-## Measure the engine
-
-![Synapse relative throughput against PyTorch and Transformers with PEFT on two short series](bench/results/comparison.svg)
-
-In a separate comparison within Synapse, KV caching raised 7B decode speed from 14.22 to 29.86 tokens/s with all 199 generated tokens preserved. Activation checkpointing reduced the native allocation by 60.27% on the 0.5B QLoRA fixture. [Read the measurements and limitations](RESULTS.md).
-
-```bash
-python3 bench/results.py
-```
-
-This checks the published numerical summaries, sample counts, checksums and paired speed ratios with just Python 3.12. Each column below is the median of three paired process ratios on the same machine. Values above 1 favor Synapse.
-
-| Short FP32 workload | Reference | Original | Clean rebuild |
-| --- | --- | ---: | ---: |
-| Tiny GPT, one CPU thread | PyTorch with torch.compile | 0.691× | 0.629× |
-| 0.5B LoRA, synchronized training steps | Transformers + PEFT, eager | 2.091× | 1.996× |
-| 7B NF4, 16-token responses with KV cache | Transformers + PEFT, eager | 1.355× | 1.662× |
-
-These are exploratory results. The 7B reference slowed down in the second series while Synapse stayed near 22–23 generated tokens/s. The timings exclude loading. See [BENCHMARKS.md](BENCHMARKS.md) for all comparisons, precision settings, numerical checks and reproduction commands.
 
 ## Help reproduce the results
 
@@ -111,4 +115,4 @@ For native Windows builds use a Visual Studio x64 development environment, Windo
 
 The included fixtures are small original examples. Checkpoints include reversible token data. Keep runs, prompts and model files private. Model weights and adapters are excluded from the releases. Consult the license in the downloaded model directory for its terms.
 
-Copyright 2026–2027 Desarius Games S.r.l. Synapse is distributed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [Blood third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md). If you publish results, please cite [Dario Visaggio, Desarius.Synapse](CITATION.cff) and include the version, workload, hardware and precision.
+Copyright 2026–2027 Desarius Games S.r.l. Synapse is distributed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [Blood third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md). If you publish results, please cite [Dario Visaggio, Synapse](CITATION.cff) and include the version, workload, hardware and precision.
